@@ -38,6 +38,12 @@ def main() -> int:
                 print(f"  step {step.get('status')}: {step.get('title')} -> {step.get('note', '')[:200]}",
                       flush=True)
             print("  result:", (worker.result or worker.error or "")[:600], flush=True)
+        for event in agent.observe(limit=40):
+            if event.get("kind") in ("site.prefetch", "weather.prefetch", "claim.retry", "tool.call",
+                                     "tool.error", "weather.error", "message.out"):
+                detail = (event.get("result") or event.get("reason") or event.get("tool")
+                          or event.get("error") or event.get("text") or "")
+                print(f"  EVENT {event.get('kind')}: {str(detail)[:260]}", flush=True)
         print("-" * 70, flush=True)
     return 0
 
