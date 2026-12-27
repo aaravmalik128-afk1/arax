@@ -373,6 +373,8 @@ def main(argv: list[str] | None = None) -> int:
         os.environ.setdefault("GROQ_API_KEY", "gsk-offline-placeholder")
 
     cases = build_cases(args.limit)
+    if args.offline:  # network categories need a live fetch, they are real-mode only
+        cases = [c for c in cases if c.category not in ("weather_default", "site_check", "delegation", "weather")]
     if args.category:
         wanted = {c.strip() for c in args.category.split(",")}
         cases = [c for c in cases if c.category in wanted]
