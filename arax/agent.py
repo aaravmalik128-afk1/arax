@@ -534,7 +534,10 @@ class AraxAgent:
                                                              reply or "", re.IGNORECASE)}
         known = {m.group(1).lower() for m in re.finditer(r"\b((?:[a-z0-9-]+\.)+[a-z]{2,})\b",
                                                          (user_text or ""), re.IGNORECASE)}
-        if mentioned - known - {"wttr.in", "jina.ai", "github.com"}:
+        for fact in getattr(self.memory, "_facts", []) or []:
+            known |= {m.group(1).lower() for m in re.finditer(
+                r"\b((?:[a-z0-9-]+\.)+[a-z]{2,})\b", str(fact.get("text", "")), re.IGNORECASE)}
+        if mentioned - known - {"wttr.in", "jina.ai", "r.jina.ai", "github.com", "vercel.app"}:
             return ("That reply names a site address he never gave and that is not saved. Do not guess "
                     "a URL: say which URL he means, or ask him for it.")
         if not self._scripted and not self._looks_hinglish(reply):
