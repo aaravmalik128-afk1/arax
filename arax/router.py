@@ -44,6 +44,8 @@ SPECS: dict[str, ProviderSpec] = {
                              "DEEPSEEK_API_KEY", "deepseek-chat"),
 }
 DEFAULT_ORDER = ("nvidia", "groq", "deepseek")
+# Models that think before they answer: their hidden reasoning eats the token budget.
+THINKING_MODELS = ("nemotron", "qwen", "deepseek-r1", "reasoning")
 DEFAULT_DAILY_REQUESTS = 200
 
 
@@ -287,35 +289,50 @@ class Router:
             )
 
         tried = ", ".join(a["provider"] for a in attempts)
+        detail = last_error.message if isinstance(last_error, ProviderError) else str(last_error)
         if len(chain) == 1 and not self.allow_fallback:
-            raise ProviderError(start, f"{last_error} (fallback is off: set ARAX_ALLOW_FALLBACK=1 to allow it)")
-        raise RouterError(f"every provider failed ({tried}): {last_error}")
+            raise ProviderError(start, f"{detail} (fallback is off: set ARAX_ALLOW_FALLBACK=1 to allow it)")
+        raise RouterError(f"every provider failed ({tried}): {detail}")
 
     def _attempt(self, provider: str, messages: list[dict[str, str]], temperature: float,
                  max_tokens: int) -> tuple[str, dict[str, int]]:
         spec = SPECS[provider]
-        payload = {
-            "model": self.model(provider),
+        model = self.model(provider)
+        payload: dict[str, Any] = {
+            "model": model,
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
+        if any(hint in model.lower() for hint in THINKING_MODELS):
+            # reasoning models burn the budget on hidden thinking; ask for the answer only
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
         headers = {"Authorization": f"Bearer {self.key(provider)}"}
-        try:
-            body = self.transport(spec.base_url.rstrip("/") + "/chat/completions", payload, headers, self.timeout)
-        except ProviderError as exc:
-            raise ProviderError(provider, exc.message) from exc
-        except TypeError:
-            # a two-argument transport (url, payload) from a test or another tool
-            body = self.transport(spec.base_url.rstrip("/") + "/chat/completions", payload)
-        except Exception as exc:  # noqa: BLE001 - reported as a provider failure
-            raise ProviderError(provider, f"request failed: {exc}") from exc
-        try:
-            content = (body["choices"][0]["message"].get("content") or "").strip()
-        except (KeyError, IndexError, TypeError, AttributeError) as exc:
-            raise ProviderError(provider, f"unexpected response shape: {str(body)[:200]}") from exc
+        url = spec.base_url.rstrip("/") + "/chat/completions"
+
+        content = ""
+        body: dict[str, Any] = {}
+        for attempt in range(2):
+            try:
+                body = self.transport(url, payload, headers, self.timeout)
+            except ProviderError as exc:
+                raise ProviderError(provider, exc.message) from exc
+            except TypeError:
+                # a two-argument transport (url, payload) from a test or another tool
+                body = self.transport(url, payload)
+            except Exception as exc:  # noqa: BLE001 - reported as a provider failure
+                raise ProviderError(provider, f"request failed: {exc}") from exc
+            try:
+                content = (body["choices"][0]["message"].get("content") or "").strip()
+            except (KeyError, IndexError, TypeError, AttributeError) as exc:
+                raise ProviderError(provider, f"unexpected response shape: {str(body)[:200]}") from exc
+            if content:
+                break
+            if attempt == 0:
+                # only reasoning came back: retry once with room to answer
+                payload["max_tokens"] = max(max_tokens * 3, 512)
         if not content:
-            raise ProviderError(provider, "empty answer from the model")
+            raise ProviderError(provider, "empty answer from the model (it may have spent the budget thinking)")
         usage = body.get("usage") or {}
         prompt_tokens = int(usage.get("prompt_tokens") or 0)
         completion_tokens = int(usage.get("completion_tokens") or 0)
