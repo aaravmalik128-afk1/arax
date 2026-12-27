@@ -172,6 +172,7 @@ class AraxAgent:
         self._history_path = state("history.json")
         self._history: dict[str, list[dict[str, str]]] = self._load_history()
 
+        self._bootstrap_memory()
         self.scheduler.register("remind", lambda payload: self.events.append(
             "remind.due", text=str(payload.get("text", ""))[:200]))  # replaced by the channel sender
         self.scheduler.register("heartbeat", self._heartbeat)
@@ -181,6 +182,23 @@ class AraxAgent:
             self.scheduler.every("memory_purge", 86400, "memory_purge")
         self.events.append("agent.start", home=self.home, version=__version__)
         self.audit.record("agent.start", {"home": self.home, "version": __version__})
+
+    BOOTSTRAP = (
+        ("Owner is Aarav Malik, based in Lank, Muzaffarnagar, Uttar Pradesh, India; timezone IST (UTC+5:30).", "profile"),
+        ("His exam-prep site StudyBull is at https://studybull.vercel.app/ (admin panel on the same domain).", "project"),
+        ("His game project is Veyra; his Telegram agent project is arotron (github.com/scolerbitesorg-lgtm/arotron).", "project"),
+        ("Weather source Arax uses: https://wttr.in with &m so the numbers are Celsius.", "knowledge"),
+    )
+
+    def _bootstrap_memory(self) -> None:
+        """First run: save the few facts a lookup needs, so a site check has a real URL to use."""
+        try:
+            if getattr(self.memory, "_facts", None):
+                return
+            for text, category in self.BOOTSTRAP:
+                self.memory.remember(text, category=category, importance=2)
+        except Exception:  # noqa: BLE001
+            pass
 
     # ---- the conversation loop ------------------------------------------
     def local_now(self) -> datetime.datetime:
@@ -218,6 +236,7 @@ class AraxAgent:
         messages += self._history.get(str(chat_id), [])
         messages.append({"role": "user", "content": text})
         prefetched_weather = self._prefetch_weather(messages, text)
+        self._prefetch_site(messages, text)
         called: set[str] = {"weather"} if prefetched_weather else set()
         corrections = 0
         steps = 0
@@ -252,6 +271,12 @@ class AraxAgent:
                 reply = completion.text.strip()
                 gap = self._claim_gap(text, reply, called)
                 if gap and corrections >= 2:
+                    finding = self._finding_from_tools(messages)
+                    if finding:
+                        reply = finding
+                        self._remember_turn(str(chat_id), text, reply)
+                        self.events.append("message.out", chat=str(chat_id), chars=len(reply), from_tool=True)
+                        return reply
                     # Two attempts and still nothing behind it: say so instead of passing it on.
                     reply = ("Bhai, ye main abhi kar nahi paya — koi tool chal nahi paya, isliye "
                              "koi kaam hua nahi. Ek baar phir bolo ya batao kaise karun?")
@@ -367,15 +392,22 @@ class AraxAgent:
     CITIES = ("delhi", "mumbai", "lucknow", "haldwani", "noida", "gurgaon", "gurugram", "kanpur",
               "dehradun", "jaipur", "pune", "bangalore", "bengaluru", "hyderabad", "chennai",
               "kolkata", "patna", "bhopal", "indore", "agra", "varanasi", "haridwar", "almora",
-              "nainital", "rudrapur", "bareilly", "moradabad", "meerut", "chandigarh", "london")
+              "nainital", "rudrapur", "bareilly", "moradabad", "meerut", "chandigarh", "london",
+              "muzaffarnagar", "lank", "shamli", "saharanpur", "roorkee", "bijnor")
+
+    STOPWORDS = {"kal", "aaj", "abhi", "mera", "mausam", "weather", "temperature", "subah", "sham",
+                 "raat", "the", "aajka", "please", "bhai", "mujhe", "yaad", "bata"}
 
     def _city_from(self, text: str) -> str:
+        """His city when he does not name one; his words when he does."""
         low = (text or "").lower()
         for city in self.CITIES:
-            if city in low:
-                return city.title()
+            if re.search(rf"\b{re.escape(city)}\b", low):
+                return "Muzaffarnagar" if city == "lank" else city.title()
         match = re.search(r"([A-Za-z]{3,})\s+(?:ka|me|mein)\s+(?:mausam|weather|temperature)", low)
-        return match.group(1).title() if match else "Delhi"
+        if match and match.group(1).lower() not in self.STOPWORDS:
+            return match.group(1).title()
+        return "Muzaffarnagar"
 
     def _prefetch_weather(self, messages: list[dict[str, str]], text: str) -> bool:
         """Weather is a lookup, not a plan: fetch it here so the answer cannot be a guess or a worker."""
@@ -397,6 +429,37 @@ class AraxAgent:
               "condition, the city, and whether a jacket is needed.")})
         return True
 
+    def _prefetch_site(self, messages: list[dict[str, str]], text: str) -> None:
+        """If he names a site Arax has a URL for, check it now: the answer is the status, not a plan."""
+        low = (text or "").lower()
+        if not any(w in low for w in ("site", "website", "down", "band", "khul", "chal raha", "url")):
+            return
+        url = ""
+        direct = re.search(r"https?://[^\s]+", text or "")
+        if direct:
+            url = direct.group(0)
+        else:
+            for fact in getattr(self.memory, "_facts", []) or []:
+                body = str(fact.get("text", ""))
+                found = re.search(r"https?://[^\s,)]+", body)
+                if not found:
+                    continue
+                words = [w for w in re.sub(r"[^a-z0-9 ]", " ", body.lower()).split() if len(w) > 4]
+                if any(word in low for word in words):
+                    url = found.group(0)
+                    break
+        if not url:
+            return
+        try:
+            result = self.toolkit.run("web_get", {"url": url})
+        except Exception as exc:  # noqa: BLE001
+            result = {"ok": False, "error": str(exc)[:300]}
+        self.events.append("site.prefetch", url=url, result=str(result)[:200])
+        messages.append({"role": "user", "content": (
+            "SITE CHECK RESULT for " + url + ": " + json.dumps(result, ensure_ascii=False, default=str)[:800]
+            + ". Report this as the answer in one Hinglish line: what the site returned and what it means. "
+              "Do not delegate this and do not fetch another URL.")})
+
     def _cite_weather(self, reply: str, messages: list[dict[str, str]]) -> str:
         """A weather answer must carry the real °C figure the tool returned, with its source."""
         facts = [m["content"] for m in messages if m["content"].startswith("TOOL RESULT weather")]
@@ -409,6 +472,19 @@ class AraxAgent:
             return reply
         where = city.group(1) if city else ""
         return f"{reply.rstrip('. ')} — {where + ' ' if where else ''}{temp.group(1)}°C (wttr.in se)."
+
+    def _finding_from_tools(self, messages: list[dict[str, str]]) -> str:
+        """A concrete finding from a tool beats a generic apology: the reason the site gave."""
+        for message in reversed([m["content"] for m in messages
+                                 if m["content"].startswith("TOOL RESULT")]):
+            match = re.search(r"site (\d{3})[^\[]{0,90}?\[([^\]]+)\]", message)
+            if match:
+                code, url = match.group(1), match.group(2)
+                return (f"Bhai, {url} check kiya — site HTTP {code} de raha hai. "
+                        f"Hosting side ka issue lagta hai, code ka nahi.")
+            if "unknown host" in message:
+                return "Bhai, kaunsa URL check karun? Site ka exact address bolo, main guess nahi karunga."
+        return ""
 
     def _report_not_process(self, reply: str) -> str:
         """A worker handed this turn's work: the reply carries its result or real state, not steps."""
@@ -454,6 +530,13 @@ class AraxAgent:
         if any(w in said for w in claim) and not called:
             return ("You said it was done but no tool ran this turn. Call the tool that does it now; "
                     "if you cannot, say plainly that you could not and what failed.")
+        mentioned = {m.group(1).lower() for m in re.finditer(r"\b((?:[a-z0-9-]+\.)+[a-z]{2,})\b",
+                                                             reply or "", re.IGNORECASE)}
+        known = {m.group(1).lower() for m in re.finditer(r"\b((?:[a-z0-9-]+\.)+[a-z]{2,})\b",
+                                                         (user_text or ""), re.IGNORECASE)}
+        if mentioned - known - {"wttr.in", "jina.ai", "github.com"}:
+            return ("That reply names a site address he never gave and that is not saved. Do not guess "
+                    "a URL: say which URL he means, or ask him for it.")
         if not self._scripted and not self._looks_hinglish(reply):
             return ("That reply is not in Hinglish. Write the same answer again in Roman-script "
                     "Hinglish, the way he writes (e.g. \"Abhi 10:33 PM hai, Sunday 27 Dec\").")
@@ -472,7 +555,8 @@ class AraxAgent:
                                                 "compare", "list bana", "check karke", "check kar",
                                                 "dekh ke bata", "dekh kar bata", "kyun down",
                                                 "pata karo", "pata kar", "investigate"))
-        if research_ask and "delegate" not in called:
+        weather_done = "weather" in called  # prefetched or fetched this turn
+        if research_ask and not weather_done and "delegate" not in called:
             return ("That is multi-step work. Call delegate with the task and tell him which worker "
                     "has it; you can also fetch what you need with web_get first.")
         weather_ask = any(w in asked for w in ("mausam", "weather", "temperature", "garmi", "sardi",

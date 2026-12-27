@@ -18,6 +18,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlparse
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -29,6 +30,13 @@ LOW_RISK_DEFAULT = ("now", "recall", "remember", "task_add", "task_done", "task_
                     "delegate", "worker_status", "weather")
 
 MAX_FILE_BYTES = 200_000
+
+HOST = re.compile(r"\b((?:[a-z0-9-]+\.)+[a-z]{2,})\b", re.IGNORECASE)
+BASE_HOSTS = {"wttr.in", "r.jina.ai", "api.github.com", "github.com", "example.com"}
+
+
+def hosts_in(text: str) -> set[str]:
+    return {m.group(1).lower() for m in HOST.finditer(text or "")}
 
 _FAHRENHEIT = re.compile(r"(-?\d+(?:\.\d+)?)\s*°?\s*F\b")
 
@@ -486,9 +494,19 @@ class ToolKit:
         ok, bad = self.audit.verify()
         return {"ok": ok, "first_bad_seq": bad, **self.audit.stats()}
 
+    def allowed_hosts(self) -> set[str]:
+        """Only hosts he named, hosts Arax has saved, and the tools' own sources. No invention."""
+        hosts = set(BASE_HOSTS) | hosts_in(self.user_text)
+        for fact in getattr(self.memory, "_facts", []) or []:
+            hosts |= hosts_in(str(fact.get("text", "")))
+        return hosts
+
     def _web_get(self, url: str) -> dict[str, Any]:
         if not str(url).startswith(("http://", "https://")):
             raise ValueError("url must start with http:// or https://")
+        host = (urlparse(url).hostname or "").lower()
+        if host and host not in self.allowed_hosts() and not host.endswith(".jina.ai"):
+            raise RuntimeError(f"unknown host: {host} — bolo kaunsa URL, main guess nahi karunga")
         if self.egress is not None and not self.egress.is_allowed(url):
             raise PermissionError(f"egress blocked by the allowlist: {url}")
         req = urllib.request.Request(url, headers={"User-Agent": "arax/0.1"}, method="GET")
