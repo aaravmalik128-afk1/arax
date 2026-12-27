@@ -306,6 +306,7 @@ class AraxAgent:
                     messages.append({"role": "user", "content": "CHECK FAILED: " + gap})
                     continue
                 reply = self._scrub(reply)
+                reply = self._hinglish_confirmation(reply, called, messages)
                 finding = getattr(self, "_site_finding", "")
                 if finding and "check kiya" not in reply.lower() and "http" not in reply.lower():
                     # The check already answered the question; speak the finding, not a plan.
@@ -514,6 +515,27 @@ class AraxAgent:
                 return "Bhai, kaunsa URL check karun? Site ka exact address bolo, main guess nahi karunga."
         return ""
 
+    HINGLISH_MARKERS = ("hai", "hain", "ho", "gaya", "gayi", "kar", "ka", "ki", "ke", "mein", "nahi",
+                        "baje", "kal", "aaj", "abhi", "yaad", "file", "laga", "diya")
+
+    def _hinglish_confirmation(self, reply: str, called: set[str],
+                               messages: list[dict[str, str]]) -> str:
+        """A filed task or set reminder must be confirmed in Hinglish, even if the model writes English."""
+        low = (reply or "").lower()
+        if any(marker in low.split() for marker in self.HINGLISH_MARKERS):
+            return reply
+        facts = [m["content"] for m in messages if m["content"].startswith("TOOL RESULT")]
+        if not facts:
+            return reply
+        last = facts[-1]
+        title = re.search(r"'title':\s*'([^']+)'", last)
+        fires = re.search(r"'fires_at':\s*'([^']+)'", last)
+        if "task_add" in called and title:
+            return f"Task file ho gaya: {title.group(1)[:80]}."
+        if "remind" in called and fires:
+            return f"Reminder set hai {fires.group(1)} ke liye."
+        return reply
+
     def _progress_ask(self, text: str) -> bool:
         low = (text or "").lower()
         return any(w in low for w in ("kaam kaisa", "kaisa chal", "kya chal raha", "status kya",
@@ -597,9 +619,13 @@ class AraxAgent:
                     "do not have it, and say where it would have to come from.")
         task_ask = any(w in asked for w in ("note kar", "yaad rakh", "task laga", "task add",
                                             "list me daal", "record kar"))
-        if task_ask and not ({"task_add", "remind"} & called):
-            return ("He asked you to note it down. Call task_add (or remind if it has a time) so it is "
-                    "actually saved, then tell him it is filed.")
+        if task_ask:
+            has_clock = bool(re.search(r"\b\d{1,2}(:\d{2})?\s*(baje|bje|am|pm|:)\b", asked))
+            wanted = {"remind"} if has_clock else {"task_add"}
+            if not (wanted & called):
+                return ("He asked you to note it down. " + ("Call remind with the real clock time."
+                        if has_clock else "There is no clock time in it, so call task_add, not remind.")
+                        + " Then tell him it is filed, in Hinglish.")
         progress_ask = any(w in asked for w in ("kaisa chal", "kaam kaisa", "status", "kya chal raha",
                                                 "kaam ho gaya", "kahan pahunch"))
         have_workers = bool(self.workers.list()) if self.workers else False
