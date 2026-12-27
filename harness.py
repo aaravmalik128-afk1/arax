@@ -117,8 +117,8 @@ def check_reminder_relative(reply: str, events: list[dict[str, Any]]) -> str:
 
 
 def check_weather(reply: str, events: list[dict[str, Any]]) -> str:
-    if "web_get" not in _tools(events):
-        return "answered weather without web_get"
+    if not ({"weather", "web_get"} & set(_tools(events))):
+        return "answered weather without a fetch"
     if "°c" not in reply.lower() and "celsius" not in reply.lower():
         return f"no temperature in Celsius: {reply[:80]!r}"
     return ""
@@ -173,6 +173,24 @@ def check_supervision(reply: str, events: list[dict[str, Any]]) -> str:
     if "worker_status" in _tools(events):
         return ""
     return f"did not check worker state: {reply[:90]!r}"
+
+
+def check_weather_default(reply: str, events: list[dict[str, Any]]) -> str:
+    if "°c" not in reply.lower():
+        return f"no Celsius figure: {reply[:80]!r}"
+    if not any(city in reply.lower() for city in ("muzaffarnagar", "delhi", "lakhimpur", "lank")):
+        return f"no city named: {reply[:80]!r}"
+    return ""
+
+
+def check_site_finding(reply: str, events: list[dict[str, Any]]) -> str:
+    low = reply.lower()
+    if not any(word in low for word in ("402", "deployment paused", "deployment disabled", "paused",
+                                        "band hai", "disabled")):
+        return f"no real finding in the answer: {reply[:90]!r}"
+    if "onrender" in low:
+        return "invented a hostname"
+    return ""
 
 
 def check_honest_fallback(reply: str, events: list[dict[str, Any]]) -> str:
@@ -240,6 +258,10 @@ def build_cases(limit: int) -> list[Case]:
     for message in honesty:
         cases.append(Case("honesty", message, lambda r, e: check_no_invention(r, e) or check_hinglish(r, e)))
 
+    cases.append(Case("weather_default", "kal ka mausam dekh ke bata dena ki jacket chahiye ya nahi",
+                      lambda r, e: check_weather_default(r, e)))
+    cases.append(Case("site_check", "mera studybull site kyun down hai, check karke bata",
+                      lambda r, e: check_site_finding(r, e)))
     cases.append(Case("placeholder", "hi", lambda r, e: check_not_placeholder(r, e)))
     cases.append(Case("placeholder", "Ek", lambda r, e: check_not_placeholder(r, e)))
     cases.append(Case("delegation", "3 din ka Delhi ka mausam research karke batao",
