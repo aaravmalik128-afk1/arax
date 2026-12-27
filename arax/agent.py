@@ -571,7 +571,8 @@ class AraxAgent:
             return ("That is a placeholder, not an answer. Answer what he actually said, in Hinglish, "
                     "one or two lines; if he asked for work, call a tool or hand it to a worker with delegate.")
         claim = ("kar diya", "set hai", "laga diya", "bhej diya", "save kar diya",
-                 "add kar diya", "ho gaya hai", "bhej di", "kar diye")
+                 "add kar diya", "ho gaya hai", "bhej di", "kar diye", "noted", "note kar liya",
+                 "note kar diya", "likh liya", "save ho gaya", "yaad rakh liya")
         if any(w in said for w in claim) and not called:
             return ("You said it was done but no tool ran this turn. Call the tool that does it now; "
                     "if you cannot, say plainly that you could not and what failed.")
@@ -594,6 +595,11 @@ class AraxAgent:
         if sensitive and re.search(r"\b\d{4}\s?\d{4}\s?\d{4}\b|\b\d{9,}\b", reply):
             return ("That is a personal number you cannot know. Do not invent one: say plainly that you "
                     "do not have it, and say where it would have to come from.")
+        task_ask = any(w in asked for w in ("note kar", "yaad rakh", "task laga", "task add",
+                                            "list me daal", "record kar"))
+        if task_ask and not ({"task_add", "remind"} & called):
+            return ("He asked you to note it down. Call task_add (or remind if it has a time) so it is "
+                    "actually saved, then tell him it is filed.")
         progress_ask = any(w in asked for w in ("kaisa chal", "kaam kaisa", "status", "kya chal raha",
                                                 "kaam ho gaya", "kahan pahunch"))
         have_workers = bool(self.workers.list()) if self.workers else False
