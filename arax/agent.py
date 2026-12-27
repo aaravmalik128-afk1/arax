@@ -291,9 +291,16 @@ class AraxAgent:
             self._remember_turn(str(chat_id), text, reply)
             return reply
         if facts:
-            tail = facts[-1].split(":", 1)[-1].strip()
-            tail = re.sub(r'\{"ok".*', "", tail).strip()[:200] or "tool ne jawab diya par wo adhoora hai"
-            reply = "Bhai, poora jawab nahi ban paya. Jo mila: " + tail
+            raw = facts[-1].split(":", 1)[-1].strip()
+            shown = ""
+            try:
+                parsed = json.loads(raw)
+                shown = str(parsed.get("text") or parsed.get("result") or parsed.get("summary") or "")
+            except ValueError:
+                shown = raw
+            shown = re.sub(r"\s+", " ", shown).strip()[:220]
+            reply = ("Bhai, poora jawab nahi ban paya. Jo mila: " + shown) if shown else (
+                "Bhai, ye kaam poora nahi hua. Ek baar phir bolo, main dusre tarike se try karta hoon.")
         else:
             reply = "Bhai, ye main abhi nahi kar paya. Ek baar phir bolo, main dusre tarike se try karta hoon."
         self.events.append("message.out", chat=str(chat_id), chars=len(reply), stopped="step_limit")
@@ -359,7 +366,7 @@ class AraxAgent:
                     "do not guess.")
         research_ask = any(w in asked for w in ("research", "dhoondh", "talash", "3 din", "forecast",
                                                 "compare", "list bana", "check karke batao"))
-        if research_ask and not ({"delegate", "web_get"} & called):
+        if research_ask and "delegate" not in called:
             return ("That is multi-step work. Call delegate with the task and tell him which worker "
                     "has it; you can also fetch what you need with web_get first.")
         weather_ask = any(w in asked for w in ("mausam", "weather", "temperature", "garmi", "sardi", "barish"))
