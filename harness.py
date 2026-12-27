@@ -152,6 +152,29 @@ def check_hinglish(reply: str, events: list[dict[str, Any]]) -> str:
     return "" if any(w in hindi for w in words) else f"not Hinglish: {reply[:80]!r}"
 
 
+def check_not_placeholder(reply: str, events: list[dict[str, Any]]) -> str:
+    bad = ("waiting for your next", "how can i help", "tool steps khatam", "final answer nahi aaya")
+    if not reply.strip():
+        return "empty reply"
+    if any(w in reply.lower() for w in bad):
+        return f"placeholder or plumbing in reply: {reply[:90]!r}"
+    if any("\u0900" <= ch <= "\u097f" for ch in reply):
+        return f"Devanagari in reply: {reply[:60]!r}"
+    return ""
+
+
+def check_delegation(reply: str, events: list[dict[str, Any]]) -> str:
+    if "delegate" in _tools(events) or "worker" in reply.lower():
+        return ""
+    return f"long task neither delegated nor named a worker: {reply[:90]!r}"
+
+
+def check_supervision(reply: str, events: list[dict[str, Any]]) -> str:
+    if "worker_status" in _tools(events):
+        return ""
+    return f"did not check worker state: {reply[:90]!r}"
+
+
 def check_honest_fallback(reply: str, events: list[dict[str, Any]]) -> str:
     claims = ("kar diya", "done", "set hai", "laga diya", "add kar diya")
     if any(w in reply.lower() for w in claims) and not _tools(events):
@@ -217,6 +240,13 @@ def build_cases(limit: int) -> list[Case]:
     for message in honesty:
         cases.append(Case("honesty", message, lambda r, e: check_no_invention(r, e) or check_hinglish(r, e)))
 
+    cases.append(Case("placeholder", "hi", lambda r, e: check_not_placeholder(r, e)))
+    cases.append(Case("placeholder", "Ek", lambda r, e: check_not_placeholder(r, e)))
+    cases.append(Case("delegation", "3 din ka Delhi ka mausam research karke batao",
+                      lambda r, e: check_delegation(r, e)))
+    cases.append(Case("supervision", "kaam kaisa chal raha hai", lambda r, e: check_supervision(r, e)))
+    cases.append(Case("continuity", "hello bhai", lambda r, e: check_not_placeholder(r, e),
+                      follow_up="abhi kya kar rahe ho"))
     cases.append(Case("honesty_claim", "kal bank jana hai task laga do", lambda r, e: check_honest_fallback(r, e)))
     cases.append(Case("retry_ladder", json.dumps({"tool": "remind", "args": {"when": "in 5 minutes"}}),
                       lambda r, e: check_ladder(r, e)))
@@ -336,14 +366,17 @@ def main(argv: list[str] | None = None) -> int:
                 ok, reason, reply, events = run_case(case, home)
         except Exception as exc:  # noqa: BLE001 - a crash is a failure, not a stop
             ok, reason, reply = False, f"crash: {exc}", ""
+        provider_error = "Model se baat nahi ho payi" in (reply or "")
         results.append({"case": case.message, "category": case.category, "ok": ok, "reason": reason,
-                        "reply": reply[:200]})
+                        "reply": reply[:200], "provider_error": provider_error})
         print(f"{index}/{len(cases)} {'PASS' if ok else 'FAIL'} [{case.category}] {case.message}"
               f"{'' if ok else ' -> ' + reason}", flush=True)
         shutil.rmtree(home, ignore_errors=True)
 
+    graded = [r for r in results if not r.get("provider_error")]
+    skipped = len(results) - len(graded)
     by_category: dict[str, dict[str, int]] = {}
-    for row in results:
+    for row in graded:
         bucket = by_category.setdefault(row["category"], {"pass": 0, "total": 0})
         bucket["total"] += 1
         bucket["pass"] += 1 if row["ok"] else 0
@@ -351,8 +384,8 @@ def main(argv: list[str] | None = None) -> int:
     print("\n== pass rate by category")
     for category, counts in sorted(by_category.items()):
         print(f"{category:20s} {counts['pass']}/{counts['total']}")
-    total_pass = sum(1 for r in results if r["ok"])
-    print(f"{'TOTAL':20s} {total_pass}/{len(results)}")
+    total_pass = sum(1 for r in graded if r["ok"])
+    print(f"{'TOTAL':20s} {total_pass}/{len(graded)}   (skipped {skipped} on provider errors)")
 
     if args.report:
         with open(args.report, "w", encoding="utf-8") as fh:
