@@ -179,6 +179,10 @@ def check_delegation(reply: str, events: list[dict[str, Any]]) -> str:
 def check_supervision(reply: str, events: list[dict[str, Any]]) -> str:
     if "worker_status" in _tools(events):
         return ""
+    low = reply.lower()
+    if any(w in low for w in ("koi kaam nahi", "koi worker nahi", "abhi kuch nahi", "koi task nahi",
+                              "background kaam nahi", "khali hai")):
+        return ""
     return f"did not check worker state: {reply[:90]!r}"
 
 

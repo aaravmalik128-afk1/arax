@@ -236,6 +236,12 @@ class AraxAgent:
         messages: list[dict[str, str]] = [{"role": "system", "content": self.system_prompt()}]
         messages += self._history.get(str(chat_id), [])
         messages.append({"role": "user", "content": text})
+        if self._progress_ask(text) and self.workers is not None and not self.workers.list():
+            reply = ("Abhi koi background kaam nahi chal raha — worker list khali hai. "
+                     "Bolo kya karna hai, main abhi shuru karta hoon.")
+            self.events.append("message.out", chat=str(chat_id), chars=len(reply), no_workers=True)
+            self._remember_turn(str(chat_id), text, reply)
+            return reply
         prefetched_weather = self._prefetch_weather(messages, text)
         self._site_finding = self._prefetch_site(messages, text)
         if self._site_finding:
@@ -305,6 +311,7 @@ class AraxAgent:
                     # The check already answered the question; speak the finding, not a plan.
                     reply = finding
                 reply = self._report_not_process(reply)
+                reply = self._truth_about_workers(reply)
                 reply = self._cite_weather(reply, messages)
                 if re.search(r"\b\d{4}\s?\d{4}\s?\d{4}\b", reply):
                     reply = "Bhai, ye number mere paas nahi hai aur main guess nahi karunga."
@@ -507,6 +514,23 @@ class AraxAgent:
                 return "Bhai, kaunsa URL check karun? Site ka exact address bolo, main guess nahi karunga."
         return ""
 
+    def _progress_ask(self, text: str) -> bool:
+        low = (text or "").lower()
+        return any(w in low for w in ("kaam kaisa", "kaisa chal", "kya chal raha", "status kya",
+                                      "kaam ho gaya", "kahan pahunch"))
+
+    def _truth_about_workers(self, reply: str) -> str:
+        """Never let it describe work that does not exist."""
+        workers = self.workers.list() if self.workers else []
+        if workers:
+            return reply
+        low = (reply or "").lower()
+        claims = ("worker", "kaam sambhal", "chal raha", "kar raha hoon", "kar rahe hain", "background")
+        if any(word in low for word in claims):
+            return ("Abhi koi worker kaam nahi kar raha — koi background kaam chal hi nahi raha. "
+                    "Bolo kya karna hai, main abhi karta hoon.")
+        return reply
+
     def _report_not_process(self, reply: str) -> str:
         """A worker handed this turn's work: the reply carries its result or real state, not steps."""
         worker_id = getattr(self.toolkit, "last_worker_id", "")
@@ -572,7 +596,8 @@ class AraxAgent:
                     "do not have it, and say where it would have to come from.")
         progress_ask = any(w in asked for w in ("kaisa chal", "kaam kaisa", "status", "kya chal raha",
                                                 "kaam ho gaya", "kahan pahunch"))
-        if progress_ask and "worker_status" not in called:
+        have_workers = bool(self.workers.list()) if self.workers else False
+        if progress_ask and have_workers and "worker_status" not in called:
             return ("He asked how the work is going. Call worker_status and report the real states; "
                     "do not guess.")
         research_ask = any(w in asked for w in ("research", "dhoondh", "talash", "3 din", "forecast",
