@@ -503,7 +503,7 @@ class ToolKit:
 
     def _web_get(self, url: str) -> dict[str, Any]:
         if not str(url).startswith(("http://", "https://")):
-            raise ValueError("url must start with http:// or https://")
+            url = "https://" + str(url).lstrip("/")  # a bare domain is a URL too
         host = (urlparse(url).hostname or "").lower()
         if host and host not in self.allowed_hosts() and not host.endswith(".jina.ai"):
             raise RuntimeError(f"unknown host: {host} — bolo kaunsa URL, main guess nahi karunga")

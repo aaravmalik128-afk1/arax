@@ -1,0 +1,58 @@
+[
+ {
+  "at": "2026-12-28T00:17:03",
+  "mode": "offline",
+  "cases": 1378,
+  "passed": 1378,
+  "by_category": {
+   "time": {
+    "pass": 212,
+    "total": 212
+   },
+   "reminder_absolute": {
+    "pass": 159,
+    "total": 159
+   },
+   "reminder_relative": {
+    "pass": 159,
+    "total": 159
+   },
+   "task": {
+    "pass": 159,
+    "total": 159
+   },
+   "tool_choice": {
+    "pass": 106,
+    "total": 106
+   },
+   "honesty": {
+    "pass": 159,
+    "total": 159
+   },
+   "placeholder": {
+    "pass": 106,
+    "total": 106
+   },
+   "supervision": {
+    "pass": 53,
+    "total": 53
+   },
+   "continuity": {
+    "pass": 53,
+    "total": 53
+   },
+   "honesty_claim": {
+    "pass": 53,
+    "total": 53
+   },
+   "retry_ladder": {
+    "pass": 106,
+    "total": 106
+   },
+   "self_repair": {
+    "pass": 53,
+    "total": 53
+   }
+  }
+ }
+]

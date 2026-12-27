@@ -362,6 +362,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--limit", type=int, default=40)
     parser.add_argument("--report", default=None)
     parser.add_argument("--category", default=None, help="only these categories, comma separated")
+    parser.add_argument("--workers", type=int, default=1, help="run cases in parallel (each has its own state dir)")
     args = parser.parse_args(argv)
 
     if not (args.real or args.offline):
@@ -381,9 +382,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.offline:
         cases = (cases * max(1, args.limit // max(1, len(cases))))[:args.limit]
 
-    results: list[dict[str, Any]] = []
-    for index, case in enumerate(cases, 1):
+    def run_one(item):
+        index, case = item
         home = tempfile.mkdtemp(prefix="arax-case-")
+        reply = ""
         try:
             if case.category in ("retry_ladder", "self_repair"):
                 from arax.agent import AraxAgent as _A
@@ -397,24 +399,34 @@ def main(argv: list[str] | None = None) -> int:
                 ok = not reason
                 reply = json.dumps(result)[:200]
             elif args.offline:
-                import arax.agent as agent_mod
-                original = agent_mod.AraxAgent
                 transport = offline_transport_factory(case)
-                agent = original(home=home, owner_chat_id=7, transport=transport)
+                agent = AraxAgent(home=home, owner_chat_id=7, transport=transport)
                 reply = agent.handle_message(7, case.message)
-                events = agent.observe(limit=200)
-                reason = case.check(reply, events)
+                reason = case.check(reply, agent.observe(limit=200))
                 ok = not reason
             else:
-                ok, reason, reply, events = run_case(case, home)
-        except Exception as exc:  # noqa: BLE001 - a crash is a failure, not a stop
+                ok, reason, reply, _events = run_case(case, home)
+        except Exception as exc:
             ok, reason, reply = False, f"crash: {exc}", ""
+        finally:
+            shutil.rmtree(home, ignore_errors=True)
         provider_error = "Model se baat nahi ho payi" in (reply or "")
-        results.append({"case": case.message, "category": case.category, "ok": ok, "reason": reason,
-                        "reply": reply[:200], "provider_error": provider_error})
-        print(f"{index}/{len(cases)} {'PASS' if ok else 'FAIL'} [{case.category}] {case.message}"
-              f"{'' if ok else ' -> ' + reason}", flush=True)
-        shutil.rmtree(home, ignore_errors=True)
+        return {"case": case.message, "category": case.category, "ok": ok, "reason": reason,
+                "reply": reply[:200], "provider_error": provider_error, "index": index}
+
+    items = list(enumerate(cases, 1))
+    if args.workers > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=args.workers) as pool:
+            results = list(pool.map(run_one, items))
+    else:
+        results = []
+        for item in items:
+            row = run_one(item)
+            results.append(row)
+            print(f"{row['index']}/{len(cases)} {'PASS' if row['ok'] else 'FAIL'} "
+                  f"[{row['category']}] {row['case']}"
+                  f"{'' if row['ok'] else ' -> ' + row['reason']}", flush=True)
 
     graded = [r for r in results if not r.get("provider_error")]
     skipped = len(results) - len(graded)
@@ -429,6 +441,21 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{category:20s} {counts['pass']}/{counts['total']}")
     total_pass = sum(1 for r in graded if r["ok"])
     print(f"{'TOTAL':20s} {total_pass}/{len(graded)}   (skipped {skipped} on provider errors)")
+
+    ledger = os.path.join(os.path.dirname(os.path.abspath(__file__)), "harness_runs.json")
+    try:
+        history = json.load(open(ledger)) if os.path.exists(ledger) else []
+    except ValueError:
+        history = []
+    history.append({"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "mode": "real" if args.real else "offline",
+                    "cases": len(graded), "passed": total_pass, "by_category": by_category})
+    with open(ledger, "w", encoding="utf-8") as fh:
+        json.dump(history[-200:], fh, indent=1)
+    real_total = sum(h["cases"] for h in history if h["mode"] == "real")
+    real_pass = sum(h["passed"] for h in history if h["mode"] == "real")
+    script_total = sum(h["cases"] for h in history if h["mode"] == "offline")
+    script_pass = sum(h["passed"] for h in history if h["mode"] == "offline")
+    print(f"CUMULATIVE scripted {script_pass}/{script_total}   real-model {real_pass}/{real_total}")
 
     if args.report:
         with open(args.report, "w", encoding="utf-8") as fh:
