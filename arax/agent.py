@@ -30,7 +30,7 @@ from .telegram import TelegramBot
 from .tools import ToolKit
 from .workers import WorkerRegistry
 
-MAX_TOOL_STEPS = 3
+MAX_TOOL_STEPS = 5
 
 SYSTEM_PROMPT = """You are Arax, {owner}'s personal agent. You run on his own machine, on free model APIs.
 Today is {today}. The local time right now is {now} ({tz}).
@@ -244,6 +244,7 @@ class AraxAgent:
                     messages.append({"role": "assistant", "content": completion.text})
                     messages.append({"role": "user", "content": "CHECK FAILED: " + gap})
                     continue
+                reply = self._scrub(reply)
                 self._remember_turn(str(chat_id), text, reply)
                 self.events.append("message.out", chat=str(chat_id), chars=len(reply))
                 return reply
@@ -260,14 +261,33 @@ class AraxAgent:
                 "role": "user",
                 "content": "TOOL RESULT " + name + ": " + json.dumps(outcome, ensure_ascii=False, default=str)[:2000],
             })
-        reply = "Tool steps khatam ho gaye, final answer nahi aaya. Chhota karke dobara poochho."
+        # Out of steps: answer from what the tools actually returned, in one human line.
+        facts = [m["content"][:300] for m in messages if m["content"].startswith("TOOL RESULT")]
+        if facts:
+            reply = "Bhai, poora jawab nahi ban paya. Jo mila: " + facts[-1].split(":", 1)[-1].strip()
+        else:
+            reply = "Bhai, ye main abhi nahi kar paya. Ek baar phir bolo, main dusre tarike se try karta hoon."
         self.events.append("message.out", chat=str(chat_id), chars=len(reply), stopped="step_limit")
+        self._remember_turn(str(chat_id), text, reply)
         return reply
 
     HINGLISH_WORDS = ("hai", "hain", "ho", "kar", "karo", "kro", "nahi", "nahin", "kal", "aaj",
                       "baje", "bhai", "mein", "main", "tum", "aap", "abhi", "yaad", "baad",
                       "ke", "ka", "ki", "gaya", "diya", "hoga", "wala", "raha", "kya", "bhi",
                       "subah", "sham", "raat", "mausam", "pani", "kaam", "bata", "bataya", "dena")
+
+    DEVANAGARI = re.compile(r"[\u0900-\u097F]")
+    ECHO = re.compile(r"\s*\((?:[^)]{0,120})\)")
+
+    def _scrub(self, reply: str) -> str:
+        """Never send Devanagari or a bracketed English echo of the same line."""
+        text = reply or ""
+        if self.DEVANAGARI.search(text):
+            parts = [p for p in re.split(r"(?<=[.!?])\s+", text) if not self.DEVANAGARI.search(p)]
+            text = " ".join(parts).strip()
+            text = self.DEVANAGARI.sub("", text).strip()
+        cleaned = self.ECHO.sub("", text).strip()
+        return cleaned or text
 
     def _looks_hinglish(self, reply: str) -> bool:
         words = [w.strip(".,!?;:()\"'") for w in (reply or "").lower().split()]
@@ -422,9 +442,25 @@ class AraxAgent:
         bot.run_forever(self.handle_message)
         return bot
 
+    def smoke(self) -> dict[str, Any]:
+        """Check the things a claim depends on, before claiming anything works."""
+        checks: dict[str, Any] = {}
+        try:
+            checks["now"] = bool(self.toolkit.run("now").get("ok"))
+            checks["worker_status"] = bool(self.toolkit.run("worker_status").get("ok"))
+            checks["provider"] = bool(self.router.status())
+            checks["audit"] = bool(self.audit.verify()[0])
+            checks["reminder_action"] = "remind" in getattr(self.scheduler, "_actions", {})
+        except Exception as exc:  # noqa: BLE001 - a smoke failure must be reported, not raised
+            checks["error"] = str(exc)[:200]
+        ok = all(v for k, v in checks.items() if k != "error") and "error" not in checks
+        self.events.append("smoke", ok=ok, **{k: v for k, v in checks.items() if k != "error"})
+        return {"ok": ok, "checks": checks}
+
     def serve_forever(self, channel: str = "telegram") -> None:
         """Scheduler in a background thread, then the chosen channel in the foreground."""
         threading.Thread(target=self.scheduler.start, daemon=True).start()
+        self.run_due_jobs()  # anything that came due while we were down fires now
         if channel != "telegram":
             raise SystemExit(f"unknown channel: {channel}")
         self.start_telegram()

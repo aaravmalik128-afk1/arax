@@ -179,6 +179,9 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "chat":
         print(agent.handle_message(0, args.text))
     elif args.cmd == "start":
+        smoke = agent.smoke()
+        if not smoke["ok"]:
+            _out({"smoke": smoke, "note": "not claiming the bot works until these pass"})
         agent.serve_forever(channel=args.channel)
     return 0
 
