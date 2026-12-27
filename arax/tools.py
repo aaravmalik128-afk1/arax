@@ -73,6 +73,7 @@ class ToolKit:
         self.home = home
         self.allow_shell = allow_shell
         self.workers: Any = None
+        self.last_worker_id: str = ""
         self.worker_runner: Any = None
         self.chat_id: int | None = None  # set per turn: who to answer, and where a reminder goes
         self.user_text: str = ""  # the message being answered, for relative-time reminders
@@ -263,6 +264,7 @@ class ToolKit:
         plan = [part.strip() for part in re.split(r"[|\n]", steps or "") if part.strip()]
         worker = self.workers.spawn(worker_name, task, self.worker_runner, chat_id=self.chat_id,
                                     steps=plan or None)
+        self.last_worker_id = worker.id
         return {"ok": True, "worker": worker.name, "worker_id": worker.id, "status": worker.status,
                 "steps": plan, "progress": worker.progress(),
                 "note": "Bolo usko kaam mil gaya; har step ke baad main progress bata dunga."}

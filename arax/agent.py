@@ -208,6 +208,7 @@ class AraxAgent:
             return "Ye bot private hai."
         self.toolkit.chat_id = chat_id
         self.toolkit.user_text = text
+        self.toolkit.last_worker_id = ""
         self.events.append("message.in", chat=str(chat_id), text=text[:600])
         messages: list[dict[str, str]] = [{"role": "system", "content": self.system_prompt()}]
         messages += self._history.get(str(chat_id), [])
@@ -262,6 +263,7 @@ class AraxAgent:
                     messages.append({"role": "user", "content": "CHECK FAILED: " + gap})
                     continue
                 reply = self._scrub(reply)
+                reply = self._report_not_process(reply)
                 if re.search(r"\b\d{4}\s?\d{4}\s?\d{4}\b", reply):
                     reply = "Bhai, ye number mere paas nahi hai aur main guess nahi karunga."
                 self._remember_turn(str(chat_id), text, reply)
@@ -353,6 +355,27 @@ class AraxAgent:
                 return match.group(0)
             return f"{celsius:.0f}°C"
         return self._FAHRENHEIT.sub(swap, text or "")
+
+    PROCESS_WORDS = ("step", "running", "baaki hai", "chal raha", "web_get")
+
+    def _report_not_process(self, reply: str) -> str:
+        """A worker handed this turn's work: the reply carries its result or real state, not steps."""
+        worker_id = getattr(self.toolkit, "last_worker_id", "")
+        if not worker_id:
+            return reply
+        worker = self.workers.get(worker_id) if self.workers else None
+        if worker is None:
+            return reply
+        low = (reply or "").lower()
+        if not any(word in low for word in self.PROCESS_WORDS):
+            return reply
+        if worker.status == "done" and worker.result:
+            return f"Bhai, {worker.name} ka kaam ho gaya: {worker.result[:300]}"
+        if worker.status == "failed":
+            return f"Bhai, {worker.name} se kaam nahi hua: {(worker.error or '')[:200]}"
+        return (f"Bhai, ye kaam {worker.name} worker ko de diya hai, abhi chal raha hai"
+                + (f" ({worker.progress()})" if worker.progress() else "")
+                + ". Result aate hi main khud bata dunga.")
 
     def _looks_hinglish(self, reply: str) -> bool:
         words = [w.strip(".,!?;:()\"'") for w in (reply or "").lower().split()]
