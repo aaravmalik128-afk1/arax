@@ -231,12 +231,14 @@ class AraxAgent:
         self.toolkit.chat_id = chat_id
         self.toolkit.user_text = text
         self.toolkit.last_worker_id = ""
+        self._site_finding = ""
         self.events.append("message.in", chat=str(chat_id), text=text[:600])
         messages: list[dict[str, str]] = [{"role": "system", "content": self.system_prompt()}]
         messages += self._history.get(str(chat_id), [])
         messages.append({"role": "user", "content": text})
         prefetched_weather = self._prefetch_weather(messages, text)
         self._prefetch_site(messages, text)
+        self._site_finding = self._finding_from_tools(messages)
         called: set[str] = {"weather"} if prefetched_weather else set()
         corrections = 0
         steps = 0
@@ -293,6 +295,10 @@ class AraxAgent:
                     messages.append({"role": "user", "content": "CHECK FAILED: " + gap})
                     continue
                 reply = self._scrub(reply)
+                finding = getattr(self, "_site_finding", "")
+                if finding and "check kiya" not in reply.lower() and "http" not in reply.lower():
+                    # The check already answered the question; speak the finding, not a plan.
+                    reply = finding
                 reply = self._report_not_process(reply)
                 reply = self._cite_weather(reply, messages)
                 if re.search(r"\b\d{4}\s?\d{4}\s?\d{4}\b", reply):
