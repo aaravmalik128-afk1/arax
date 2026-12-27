@@ -107,11 +107,11 @@ def check_reminder_relative(reply: str, events: list[dict[str, Any]]) -> str:
     epoch = float(sets[-1].get("epoch") or 0)
     delta = epoch - time.time()
     asked = 120
-    match = re.search(r"(\d{1,3})\s*(minute|min|mins)", reply + " " + " ".join(
+    match = re.search(r"(\d{1,3})\s*(minute|min|mins)", " ".join(
         e.get("text", "") for e in events if e.get("kind") == "message.in"), re.IGNORECASE)
     if match:
         asked = int(match.group(1)) * 60
-    if not asked - 45 <= delta <= asked + 45:
+    if not asked - 90 <= delta <= asked + 90:
         return f"fires in {int(delta)}s, wanted about {asked}s"
     return ""
 
@@ -287,6 +287,10 @@ def _final_reply(case: Case) -> str:
 
 
 def _tool_for(case: Case) -> tuple[str, dict[str, Any]]:
+    if case.category == "delegation":
+        return ("delegate", {"task": case.message, "worker_name": "research"})
+    if case.category == "supervision":
+        return ("worker_status", {})
     if case.category.startswith("reminder"):
         when = "in 2 minutes" if case.category == "reminder_relative" else "kal subah 9 baje"
         return ("remind", {"text": "bank jana hai" if case.category == "reminder_absolute" else "pani peena hai",

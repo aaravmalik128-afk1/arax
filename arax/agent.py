@@ -330,6 +330,16 @@ class AraxAgent:
         if not self._scripted and not self._looks_hinglish(reply):
             return ("That reply is not in Hinglish. Write the same answer again in Roman-script "
                     "Hinglish, the way he writes (e.g. \"Abhi 10:33 PM hai, Sunday 27 Dec\").")
+        progress_ask = any(w in asked for w in ("kaisa chal", "kaam kaisa", "status", "kya chal raha",
+                                                "kaam ho gaya", "kahan pahunch"))
+        if progress_ask and "worker_status" not in called:
+            return ("He asked how the work is going. Call worker_status and report the real states; "
+                    "do not guess.")
+        research_ask = any(w in asked for w in ("research", "dhoondh", "talash", "3 din", "forecast",
+                                                "compare", "list bana", "check karke batao"))
+        if research_ask and not ({"delegate", "web_get"} & called):
+            return ("That is multi-step work. Call delegate with the task and tell him which worker "
+                    "has it; you can also fetch what you need with web_get first.")
         weather_ask = any(w in asked for w in ("mausam", "weather", "temperature", "garmi", "sardi", "barish"))
         if weather_ask and "web_get" not in called:
             return ("You answered a weather question without calling web_get. Call web_get on a real "
