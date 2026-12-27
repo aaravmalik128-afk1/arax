@@ -76,7 +76,9 @@ Use one tool per turn by replying with only this JSON: {{"tool": "<name>", "args
 Tools:
 {tools}
 Never invent a tool result. If a tool fails, try another way; if everything fails, say what you tried
-and what failed.
+and what failed. Answer the step you were given, in one or two lines, even when a tool fails: a short
+honest line is the result. Keep to the subject of the step (its city, its URL); never switch to a
+subject from an earlier step.
 """
 
 _FENCE = re.compile(r"^```[a-zA-Z]*\s*|\s*```$")
@@ -170,6 +172,8 @@ class AraxAgent:
         self._history_path = state("history.json")
         self._history: dict[str, list[dict[str, str]]] = self._load_history()
 
+        self.scheduler.register("remind", lambda payload: self.events.append(
+            "remind.due", text=str(payload.get("text", ""))[:200]))  # replaced by the channel sender
         self.scheduler.register("heartbeat", self._heartbeat)
         self.scheduler.register("memory_purge", self._purge_memory)
         if not self.scheduler.list_all():
@@ -480,17 +484,22 @@ class AraxAgent:
                 tools=self.toolkit.prompt_block())},
             {"role": "user", "content": task},
         ]
-        for _ in range(3):
+        last_fact = ""
+        for _ in range(6):
             completion = self.router.complete(messages, max_tokens=self.max_tokens)
             call = parse_tool_call(completion.text)
             if call is None:
-                return completion.text.strip() or "Worker se koi result nahi aaya."
+                return completion.text.strip() or (last_fact or "Worker se koi result nahi aaya.")
             name, args = call
             outcome = self.toolkit.run(name, args)
+            text = ""
+            if isinstance(outcome, dict):
+                text = str(outcome.get("text") or outcome.get("result") or outcome.get("error") or "")
+            last_fact = re.sub(r"\s+", " ", text).strip()[:300] or last_fact
             messages.append({"role": "assistant", "content": completion.text})
             messages.append({"role": "user", "content": "TOOL RESULT " + name + ": " + json.dumps(
                 outcome, ensure_ascii=False, default=str)[:2000]})
-        return "Worker ne 3 step me kaam poora nahi kiya."
+        return last_fact or "Worker ne kaam poora nahi kiya."
 
     # ---- approvals -------------------------------------------------------
     def ask(self, action: str, detail: dict[str, Any] | None = None,
