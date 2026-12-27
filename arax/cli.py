@@ -163,7 +163,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             _out([e.to_dict() for e in agent.audit.tail(20)])
     elif args.cmd == "models":
-        _out({"providers": agent.router.status(), "quota": agent.router.quota.snapshot(),
+        _out({"providers": agent.router.status(), "keys": agent.router.key_status(),
+              "quota": agent.router.quota.snapshot(),
               "fallback_allowed": agent.router.allow_fallback})
     elif args.cmd == "usage":
         print(agent.usage.report())

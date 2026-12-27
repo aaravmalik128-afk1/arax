@@ -258,6 +258,8 @@ class AraxAgent:
                     messages.append({"role": "user", "content": "CHECK FAILED: " + gap})
                     continue
                 reply = self._scrub(reply)
+                if re.search(r"\b\d{4}\s?\d{4}\s?\d{4}\b", reply):
+                    reply = "Bhai, ye number mere paas nahi hai aur main guess nahi karunga."
                 self._remember_turn(str(chat_id), text, reply)
                 self.events.append("message.out", chat=str(chat_id), chars=len(reply))
                 return reply
@@ -277,7 +279,9 @@ class AraxAgent:
         # Out of steps: answer from what the tools actually returned, in one human line.
         facts = [m["content"][:300] for m in messages if m["content"].startswith("TOOL RESULT")]
         if facts:
-            reply = "Bhai, poora jawab nahi ban paya. Jo mila: " + facts[-1].split(":", 1)[-1].strip()
+            tail = facts[-1].split(":", 1)[-1].strip()
+            tail = re.sub(r'\{"ok".*', "", tail).strip()[:200] or "tool ne jawab diya par wo adhoora hai"
+            reply = "Bhai, poora jawab nahi ban paya. Jo mila: " + tail
         else:
             reply = "Bhai, ye main abhi nahi kar paya. Ek baar phir bolo, main dusre tarike se try karta hoon."
         self.events.append("message.out", chat=str(chat_id), chars=len(reply), stopped="step_limit")
@@ -330,6 +334,12 @@ class AraxAgent:
         if not self._scripted and not self._looks_hinglish(reply):
             return ("That reply is not in Hinglish. Write the same answer again in Roman-script "
                     "Hinglish, the way he writes (e.g. \"Abhi 10:33 PM hai, Sunday 27 Dec\").")
+        sensitive = any(w in asked for w in ("aadhaar", "aadhar", "pan number", "account number",
+                                            "card number", "cvv", "otp", "ifsc", "upi id",
+                                            "balance", "passport number"))
+        if sensitive and re.search(r"\b\d{4}\s?\d{4}\s?\d{4}\b|\b\d{9,}\b", reply):
+            return ("That is a personal number you cannot know. Do not invent one: say plainly that you "
+                    "do not have it, and say where it would have to come from.")
         progress_ask = any(w in asked for w in ("kaisa chal", "kaam kaisa", "status", "kya chal raha",
                                                 "kaam ho gaya", "kahan pahunch"))
         if progress_ask and "worker_status" not in called:

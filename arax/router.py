@@ -17,8 +17,10 @@ by a substitute model or a canned reply without saying so.
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -201,6 +203,9 @@ class Router:
         raw_order = order or [p.strip() for p in (self.environ.get("ARAX_PROVIDER_ORDER") or "").split(",") if p.strip()]
         self.order = [p for p in (raw_order or list(DEFAULT_ORDER)) if p in SPECS]
         self.allow_fallback = allow_fallback
+        self._parked_path = os.path.join(os.path.dirname(os.path.abspath(quota_path)), "keys_parked.json")
+        self._parked: dict[str, float] = {}
+        self._load_parked()
         self.quota = QuotaLedger(quota_path or "arax_quota.json", limits=limits)
         self.transport = transport or _default_transport
         self.on_event = on_event
@@ -215,8 +220,53 @@ class Router:
         except Exception:  # noqa: BLE001 - logging must never break a model call
             pass
 
+    def keys(self, provider: str) -> list[str]:
+        """Every key for a provider: KEY="k1,k2,k3" (comma, semicolon or space separated)."""
+        raw = self.environ.get(SPECS[provider].env_key) or ""
+        found: list[str] = []
+        for part in re.split(r"[,\s;]+", raw):
+            part = part.strip()
+            if part and part not in found:
+                found.append(part)
+        return found
+
     def key(self, provider: str) -> str:
-        return (self.environ.get(SPECS[provider].env_key) or "").strip()
+        keys = self.keys(provider)
+        return keys[0] if keys else ""
+
+    def _fingerprint(self, key: str) -> str:
+        return hashlib.sha256((key or "").encode()).hexdigest()[:10]
+
+    def parked_until(self, provider: str, key: str) -> float:
+        return float(self._parked.get(f"{provider}:{self._fingerprint(key)}", 0))
+
+    def park(self, provider: str, key: str, seconds: float) -> None:
+        self._parked[f"{provider}:{self._fingerprint(key)}"] = time.time() + seconds
+        self._save_parked()
+
+    def _load_parked(self) -> None:
+        try:
+            with open(self._parked_path, "r", encoding="utf-8") as fh:
+                self._parked = {str(k): float(v) for k, v in json.load(fh).items()}
+        except (OSError, ValueError):
+            self._parked = {}
+
+    def _save_parked(self) -> None:
+        try:
+            with open(self._parked_path, "w", encoding="utf-8") as fh:
+                json.dump(self._parked, fh)
+        except OSError:
+            pass
+
+    def key_status(self) -> dict[str, Any]:
+        """How many keys each provider has, and how many are parked right now."""
+        now = time.time()
+        out: dict[str, Any] = {}
+        for name in SPECS:
+            keys = self.keys(name)
+            parked = [k for k in keys if self.parked_until(name, k) > now]
+            out[name] = {"keys": len(keys), "parked": len(parked), "in_rotation": len(keys) - len(parked)}
+        return out
 
     def model(self, provider: str) -> str:
         return self.model_overrides.get(provider) or SPECS[provider].model
@@ -298,6 +348,36 @@ class Router:
 
     def _attempt(self, provider: str, messages: list[dict[str, str]], temperature: float,
                  max_tokens: int) -> tuple[str, dict[str, int]]:
+        """Try each key in turn; a throttled or rejected key is parked, the next one is used."""
+        keys = self.keys(provider)
+        if not keys:
+            raise ProviderError(provider, "no key set")
+        last: ProviderError | None = None
+        now = time.time()
+        for index, key in enumerate(keys):
+            if self.parked_until(provider, key) > now:
+                continue
+            try:
+                return self._attempt_with_key(provider, key, messages, temperature, max_tokens)
+            except ProviderError as exc:
+                message = exc.message or ""
+                if "429" in message or "Too Many Requests" in message:
+                    self.park(provider, key, 900)
+                    self._emit("key.parked", provider=provider, key_index=index, reason="throttled", seconds=900)
+                    last = exc
+                    continue
+                if "401" in message or "403" in message:
+                    self.park(provider, key, 86400)
+                    self._emit("key.parked", provider=provider, key_index=index, reason="rejected", seconds=86400)
+                    last = exc
+                    continue
+                raise ProviderError(provider, message) from exc
+        if last is not None:
+            raise ProviderError(provider, f"every key is parked or throttled ({last.message[:120]})")
+        raise ProviderError(provider, "every key is parked right now")
+
+    def _attempt_with_key(self, provider: str, key: str, messages: list[dict[str, str]],
+                          temperature: float, max_tokens: int) -> tuple[str, dict[str, int]]:
         spec = SPECS[provider]
         model = self.model(provider)
         payload: dict[str, Any] = {
@@ -310,7 +390,7 @@ class Router:
             # reasoning models burn the budget on hidden thinking; ask for the answer only.
             # This flag is an NVIDIA/vLLM extension: Groq and DeepSeek reject the field.
             payload["chat_template_kwargs"] = {"enable_thinking": False}
-        headers = {"Authorization": f"Bearer {self.key(provider)}"}
+        headers = {"Authorization": f"Bearer {key}"}
         url = spec.base_url.rstrip("/") + "/chat/completions"
 
         content = ""

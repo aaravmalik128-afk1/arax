@@ -328,6 +328,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--limit", type=int, default=40)
     parser.add_argument("--report", default=None)
+    parser.add_argument("--category", default=None, help="only these categories, comma separated")
     args = parser.parse_args(argv)
 
     if not (args.real or args.offline):
@@ -339,6 +340,9 @@ def main(argv: list[str] | None = None) -> int:
         os.environ.setdefault("GROQ_API_KEY", "gsk-offline-placeholder")
 
     cases = build_cases(args.limit)
+    if args.category:
+        wanted = {c.strip() for c in args.category.split(",")}
+        cases = [c for c in cases if c.category in wanted]
     if args.offline:
         cases = (cases * max(1, args.limit // max(1, len(cases))))[:args.limit]
 
