@@ -338,8 +338,21 @@ class AraxAgent:
             parts = [p for p in re.split(r"(?<=[.!?])\s+", text) if not self.DEVANAGARI.search(p)]
             text = " ".join(parts).strip()
             text = self.DEVANAGARI.sub("", text).strip()
+        text = self._fahrenheit_to_celsius(text)
         cleaned = self.ECHO.sub("", text).strip()
         return cleaned or text
+
+    _FAHRENHEIT = re.compile(r"(-?\d+(?:\.\d+)?)\s*°?\s*F\b")
+
+    def _fahrenheit_to_celsius(self, text: str) -> str:
+        """Metric by default: never send him a Fahrenheit number."""
+        def swap(match: "re.Match[str]") -> str:
+            try:
+                celsius = (float(match.group(1)) - 32) * 5 / 9
+            except ValueError:
+                return match.group(0)
+            return f"{celsius:.0f}°C"
+        return self._FAHRENHEIT.sub(swap, text or "")
 
     def _looks_hinglish(self, reply: str) -> bool:
         words = [w.strip(".,!?;:()\"'") for w in (reply or "").lower().split()]

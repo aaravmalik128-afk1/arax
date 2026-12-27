@@ -29,6 +29,19 @@ LOW_RISK_DEFAULT = ("now", "recall", "remember", "task_add", "task_done", "task_
                     "delegate", "worker_status")
 
 MAX_FILE_BYTES = 200_000
+
+_FAHRENHEIT = re.compile(r"(-?\d+(?:\.\d+)?)\s*°?\s*F\b")
+
+
+def _to_metric(text: str) -> str:
+    """He is in India: anything a source gives in Fahrenheit is converted to Celsius."""
+    def swap(match: "re.Match[str]") -> str:
+        try:
+            celsius = (float(match.group(1)) - 32) * 5 / 9
+        except ValueError:
+            return match.group(0)
+        return f"{celsius:.0f}°C"
+    return _FAHRENHEIT.sub(swap, text or "")
 MAX_SHELL_SECONDS = 30
 MAX_WEB_BYTES = 200_000
 
@@ -479,8 +492,21 @@ class ToolKit:
                 raw = resp.read(MAX_WEB_BYTES)
                 status = resp.status
         except urllib.error.HTTPError as exc:
-            raise RuntimeError(f"HTTP {exc.code} for {url}") from exc
-        text = raw.decode("utf-8", "replace")
+            # Say what the server said, so the answer can be specific instead of "fetch failed".
+            hint = exc.headers.get("x-vercel-error") if exc.headers else None
+            try:
+                body = exc.read(300).decode("utf-8", "replace").strip().splitlines()[0][:120]
+            except Exception:  # noqa: BLE001
+                body = ""
+            reason = {402: "site 402 Payment Required de raha hai (hosting side pe deployment disabled)",
+                      403: "site 403 de raha hai (access blocked)",
+                      404: "site 404 de raha hai (page nahi mila)",
+                      500: "site 500 de raha hai (server error)",
+                      502: "site 502 de raha hai (bad gateway)",
+                      503: "site 503 de raha hai (service unavailable)"}.get(
+                          exc.code, f"site HTTP {exc.code} de raha hai")
+            raise RuntimeError(f"{reason} [{url}]" + (f" ({hint})" if hint else "") + (f": {body}" if body else "")) from exc
+        text = _to_metric(raw.decode("utf-8", "replace"))
         return {"url": url, "status": status, "text": text[:MAX_WEB_BYTES]}
 
     def _write_file(self, path: str, content: str) -> dict[str, Any]:
