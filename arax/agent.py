@@ -237,8 +237,7 @@ class AraxAgent:
         messages += self._history.get(str(chat_id), [])
         messages.append({"role": "user", "content": text})
         prefetched_weather = self._prefetch_weather(messages, text)
-        self._prefetch_site(messages, text)
-        self._site_finding = self._finding_from_tools(messages)
+        self._site_finding = self._prefetch_site(messages, text)
         if self._site_finding:
             # The check already answered the question. Speak it, do not plan around it.
             reply = self._scrub(self._site_finding)
@@ -441,11 +440,11 @@ class AraxAgent:
               "condition, the city, and whether a jacket is needed.")})
         return True
 
-    def _prefetch_site(self, messages: list[dict[str, str]], text: str) -> None:
+    def _prefetch_site(self, messages: list[dict[str, str]], text: str) -> str:
         """If he names a site Arax has a URL for, check it now: the answer is the status, not a plan."""
         low = (text or "").lower()
         if not any(w in low for w in ("site", "website", "down", "band", "khul", "chal raha", "url")):
-            return
+            return ""
         url = ""
         direct = re.search(r"https?://[^\s]+", text or "")
         if direct:
@@ -461,7 +460,7 @@ class AraxAgent:
                     url = found.group(0)
                     break
         if not url:
-            return
+            return ""
         try:
             result = self.toolkit.run("web_get", {"url": url})
         except Exception as exc:  # noqa: BLE001
@@ -471,6 +470,8 @@ class AraxAgent:
             "SITE CHECK RESULT for " + url + ": " + json.dumps(result, ensure_ascii=False, default=str)[:800]
             + ". Report this as the answer in one Hinglish line: what the site returned and what it means. "
               "Do not delegate this and do not fetch another URL.")})
+        return self._finding_from_tools([{"content": "TOOL RESULT web_get: "
+                                          + json.dumps(result, ensure_ascii=False, default=str)[:800]}])
 
     def _cite_weather(self, reply: str, messages: list[dict[str, str]]) -> str:
         """A weather answer must carry the real °C figure the tool returned, with its source."""
@@ -489,18 +490,19 @@ class AraxAgent:
         """A concrete finding from a tool beats a generic apology: the reason the site gave."""
         for message in reversed([m["content"] for m in messages
                                  if m["content"].startswith("TOOL RESULT")]):
+            low = message.lower()
+            if "deployment paused" in low or "deployment disabled" in low or "deployment_paused" in low:
+                return ("Bhai, site check kiya — Vercel pe deployment paused/disabled hai (DEPLOYMENT_DISABLED). "
+                        "Hosting side ka issue hai, code ka nahi. Vercel dashboard me account theek karke "
+                        "redeploy karo.")
+            if "payment required" in low or "402" in low:
+                return ("Bhai, site 402 Payment Required de raha hai — hosting side pe deployment band hai. "
+                        "Vercel dashboard me account theek karke redeploy karo, code ka issue nahi.")
             match = re.search(r"site (\d{3})[^\[]{0,90}?\[([^\]]+)\]", message)
             if match:
                 code, url = match.group(1), match.group(2)
                 return (f"Bhai, {url} check kiya — site HTTP {code} de raha hai. "
                         f"Hosting side ka issue lagta hai, code ka nahi.")
-            low = message.lower()
-            if "deployment paused" in low or "deployment disabled" in low or "deployment_paused" in low:
-                return ("Bhai, site check kiya — Vercel pe deployment paused/disabled hai. Hosting side ka "
-                        "issue hai, code ka nahi. Vercel dashboard me account/deployment theek karke redeploy karo.")
-            if "payment required" in low or "402" in low:
-                return ("Bhai, site 402 Payment Required de raha hai — hosting side pe deployment band hai. "
-                        "Vercel dashboard me account theek karke redeploy karo, code ka issue nahi.")
             if "unknown host" in message:
                 return "Bhai, kaunsa URL check karun? Site ka exact address bolo, main guess nahi karunga."
         return ""

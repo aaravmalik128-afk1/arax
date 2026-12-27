@@ -9,6 +9,7 @@ mistaken for a bot failure:
 
 from __future__ import annotations
 
+import os
 import tempfile
 import time
 
@@ -23,7 +24,9 @@ PROMPTS = [
 def main() -> int:
     agent = AraxAgent(home=tempfile.mkdtemp(prefix="arax-probe-"), owner_chat_id=7)
     print("SMOKE:", agent.smoke(), flush=True)
-    for prompt in PROMPTS:
+    only = (os.environ.get("PROBE_ONLY") or "").strip().lower()
+    prompts = [p for p in PROMPTS if not only or only in p.lower()]
+    for prompt in prompts:
         print("USER:", prompt, flush=True)
         reply = agent.handle_message(7, prompt)
         print("ARAX:", reply, flush=True)

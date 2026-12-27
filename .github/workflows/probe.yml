@@ -5,6 +5,10 @@ name: probe
 
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: "studybull | weather | all"
+        default: "all"
 
 permissions:
   contents: read
@@ -27,4 +31,5 @@ jobs:
           ARAX_TZ_NAME: "IST, UTC+5:30"
           ARAX_OWNER_NAME: Aarav
           ARAX_MAX_TOKENS: "3000"
+          PROBE_ONLY: ${{ inputs.only }}
         run: python3 probe.py
