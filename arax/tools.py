@@ -490,7 +490,7 @@ class ToolKit:
             raise PermissionError(f"egress blocked by the allowlist: {url}")
         req = urllib.request.Request(url, headers={"User-Agent": "arax/0.1"}, method="GET")
         try:
-            with urllib.request.urlopen(req, timeout=20) as resp:
+            with urllib.request.urlopen(req, timeout=8) as resp:
                 raw = resp.read(MAX_WEB_BYTES)
                 status = resp.status
         except urllib.error.HTTPError as exc:
