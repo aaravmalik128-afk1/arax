@@ -247,8 +247,8 @@ class AraxAgent:
                 gap = self._claim_gap(text, reply, called)
                 if gap and corrections >= 2:
                     # Two attempts and still nothing behind it: say so instead of passing it on.
-                    reply = ("Bhai, ye maine actually nahi kiya — is turn me koi tool result nahi aaya. "
-                             "Batao kaise karun?")
+                    reply = ("Bhai, ye main abhi kar nahi paya — koi tool chal nahi paya, isliye "
+                             "koi kaam hua nahi. Ek baar phir bolo ya batao kaise karun?")
                     self._remember_turn(str(chat_id), text, reply)
                     self.events.append("message.out", chat=str(chat_id), chars=len(reply),
                                        honest_fallback=True)
@@ -291,6 +291,17 @@ class AraxAgent:
             self.events.append("message.out", chat=str(chat_id), chars=len(reply), delegated=True)
             self._remember_turn(str(chat_id), text, reply)
             return reply
+        # Stubborn last resort: if this was real work, hand it to a worker instead of giving up.
+        if self.toolkit.workers is not None and "delegate" not in called and len(text) > 12:
+            try:
+                worker = self.toolkit.workers.spawn("fallback", text, self.run_worker, chat_id=chat_id)
+                reply = (f"Bhai, ye maine {worker.name} worker ko de diya hai — pehli koshish me "
+                         f"seedha nahi hua. Result aate hi bataunga.")
+                self.events.append("message.out", chat=str(chat_id), chars=len(reply), auto_delegated=True)
+                self._remember_turn(str(chat_id), text, reply)
+                return reply
+            except Exception:  # noqa: BLE001 - a failed handoff must not crash the reply
+                pass
         if facts:
             raw = facts[-1].split(":", 1)[-1].strip()
             shown = ""
@@ -300,8 +311,12 @@ class AraxAgent:
             except ValueError:
                 shown = raw
             shown = re.sub(r"\s+", " ", shown).strip()[:220]
-            reply = ("Bhai, poora jawab nahi ban paya. Jo mila: " + shown) if shown else (
-                "Bhai, ye kaam poora nahi hua. Ek baar phir bolo, main dusre tarike se try karta hoon.")
+            if not shown:
+                reason = ("site khul nahi paya" if "Name or service" in raw or "urlopen" in raw
+                          else "jawab late aaya" if "timeout" in raw.lower() else "tool fail ho gaya")
+                reply = f"Bhai, ye kaam poora nahi hua — {reason}. Ek baar phir bolo, main dusre tarike se try karta hoon."
+            else:
+                reply = "Bhai, poora jawab nahi ban paya. Jo mila: " + shown
         else:
             reply = "Bhai, ye main abhi nahi kar paya. Ek baar phir bolo, main dusre tarike se try karta hoon."
         self.events.append("message.out", chat=str(chat_id), chars=len(reply), stopped="step_limit")
@@ -366,7 +381,9 @@ class AraxAgent:
             return ("He asked how the work is going. Call worker_status and report the real states; "
                     "do not guess.")
         research_ask = any(w in asked for w in ("research", "dhoondh", "talash", "3 din", "forecast",
-                                                "compare", "list bana", "check karke batao"))
+                                                "compare", "list bana", "check karke", "check kar",
+                                                "dekh ke bata", "dekh kar bata", "kyun down",
+                                                "pata karo", "pata kar", "investigate"))
         if research_ask and "delegate" not in called:
             return ("That is multi-step work. Call delegate with the task and tell him which worker "
                     "has it; you can also fetch what you need with web_get first.")
