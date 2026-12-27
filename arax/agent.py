@@ -482,6 +482,13 @@ class AraxAgent:
                 code, url = match.group(1), match.group(2)
                 return (f"Bhai, {url} check kiya — site HTTP {code} de raha hai. "
                         f"Hosting side ka issue lagta hai, code ka nahi.")
+            low = message.lower()
+            if "deployment paused" in low or "deployment disabled" in low or "deployment_paused" in low:
+                return ("Bhai, site check kiya — Vercel pe deployment paused/disabled hai. Hosting side ka "
+                        "issue hai, code ka nahi. Vercel dashboard me account/deployment theek karke redeploy karo.")
+            if "payment required" in low or "402" in low:
+                return ("Bhai, site 402 Payment Required de raha hai — hosting side pe deployment band hai. "
+                        "Vercel dashboard me account theek karke redeploy karo, code ka issue nahi.")
             if "unknown host" in message:
                 return "Bhai, kaunsa URL check karun? Site ka exact address bolo, main guess nahi karunga."
         return ""
