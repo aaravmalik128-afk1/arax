@@ -32,6 +32,7 @@ class Worker:
     result: str = ""
     error: str = ""
     chat_id: int | None = None
+    steps: list[dict[str, str]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return dict(self.__dict__)
@@ -43,6 +44,12 @@ class Worker:
             if hasattr(worker, key):
                 setattr(worker, key, value)
         return worker
+
+    def progress(self) -> str:
+        if not self.steps:
+            return ""
+        done = sum(1 for s in self.steps if s.get("status") == "done")
+        return f"{done}/{len(self.steps)} steps"
 
     def line(self) -> str:
         age = int(time.time() - self.created)
@@ -79,9 +86,11 @@ class WorkerRegistry:
         os.replace(tmp, self.store_path)
 
     # ---- lifecycle -------------------------------------------------------
-    def spawn(self, name: str, task: str, run: Callable[[str], str], chat_id: int | None = None) -> Worker:
-        """Register a worker and start it in the background. run(task) returns the result text."""
-        worker = Worker(id=uuid.uuid4().hex[:10], name=name or "worker", task=task, chat_id=chat_id)
+    def spawn(self, name: str, task: str, run: Callable[[str], str], chat_id: int | None = None,
+              steps: list[str] | None = None) -> Worker:
+        """Register a worker and start it. With steps, it works through them one at a time."""
+        worker = Worker(id=uuid.uuid4().hex[:10], name=name or "worker", task=task, chat_id=chat_id,
+                        steps=[{"title": s, "status": "todo"} for s in (steps or [])])
         with self._lock:
             self._items[worker.id] = worker
             self._save()
@@ -89,7 +98,18 @@ class WorkerRegistry:
         def body() -> None:
             self._set(worker.id, status="running")
             try:
-                result = run(task)
+                if steps:
+                    done: list[str] = []
+                    for index, title in enumerate(steps, 1):
+                        self._step(worker.id, index - 1, "running")
+                        piece = run(title)
+                        done.append(str(piece))
+                        self._step(worker.id, index - 1, "done", str(piece)[:400])
+                        if self.notify:
+                            self.notify(f"{worker.name} {index}/{len(steps)} ho gaya: {title} -> {str(piece)[:220]}")
+                    result = "\n".join(done)
+                else:
+                    result = run(task)
                 self._set(worker.id, status="done", result=str(result)[:2000])
             except Exception as exc:  # noqa: BLE001 - a worker crash is a failed worker, not a crash
                 self._set(worker.id, status="failed", error=str(exc)[:500])
@@ -106,6 +126,19 @@ class WorkerRegistry:
         if self.events:
             self.events.append("worker.spawn", worker=worker.id, name=worker.name, task=task[:200])
         return worker
+
+    def _step(self, worker_id: str, index: int, status: str, note: str = "") -> None:
+        with self._lock:
+            worker = self._items[worker_id]
+            if index < len(worker.steps):
+                worker.steps[index]["status"] = status
+                if note:
+                    worker.steps[index]["note"] = note
+            worker.updated = time.time()
+            self._save()
+            if self.events:
+                self.events.append("worker.step", worker=worker.id, index=index, status=status,
+                                   title=worker.steps[index]["title"] if index < len(worker.steps) else "")
 
     def _set(self, worker_id: str, **changes: Any) -> Worker:
         with self._lock:

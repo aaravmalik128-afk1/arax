@@ -25,7 +25,8 @@ from typing import Any, Callable
 # three that only write to Arax's own ledger and memory. Anything that touches
 # the file system, a shell or money needs an approval.
 LOW_RISK_DEFAULT = ("now", "recall", "remember", "task_add", "task_done", "task_list",
-                    "schedule_list", "memory_stats", "audit_verify", "web_get", "remind")
+                    "schedule_list", "memory_stats", "audit_verify", "web_get", "remind",
+                    "delegate", "worker_status")
 
 MAX_FILE_BYTES = 200_000
 MAX_SHELL_SECONDS = 30
@@ -119,9 +120,9 @@ class ToolKit:
             "write_file", "Write a text file inside the Arax workspace.", self._write_file,
             required=("path", "content")))
         self.register(ToolSpec(
-            "delegate", "Hand real work to a background worker. Returns the worker's name and id; "
-            "tell the owner which worker got it.", self._delegate,
-            required=("task",), optional=("worker_name",)))
+            "delegate", "Hand real work to a background worker, optionally as a list of steps "
+            "(steps: 'a | b | c'). Returns the worker's name and id; tell the owner which worker got it.",
+            self._delegate, required=("task",), optional=("worker_name", "steps"), low_risk=True))
         self.register(ToolSpec(
             "worker_status", "What each background worker is doing, with its result or error.",
             self._worker_status, optional=("worker_id",), low_risk=True))
@@ -243,12 +244,15 @@ class ToolKit:
             minutes = 330
         return datetime.timezone(datetime.timedelta(minutes=minutes))
 
-    def _delegate(self, task: str, worker_name: str = "worker") -> dict[str, Any]:
+    def _delegate(self, task: str, worker_name: str = "worker", steps: str = "") -> dict[str, Any]:
         if self.workers is None or self.worker_runner is None:
             return {"ok": False, "error": "no worker registry available"}
-        worker = self.workers.spawn(worker_name, task, self.worker_runner, chat_id=self.chat_id)
+        plan = [part.strip() for part in re.split(r"[|\n]", steps or "") if part.strip()]
+        worker = self.workers.spawn(worker_name, task, self.worker_runner, chat_id=self.chat_id,
+                                    steps=plan or None)
         return {"ok": True, "worker": worker.name, "worker_id": worker.id, "status": worker.status,
-                "note": "Bolo usko kaam mil gaya; result aate hi main bata dunga."}
+                "steps": plan, "progress": worker.progress(),
+                "note": "Bolo usko kaam mil gaya; har step ke baad main progress bata dunga."}
 
     def _worker_status(self, worker_id: str = "") -> dict[str, Any]:
         if self.workers is None:
