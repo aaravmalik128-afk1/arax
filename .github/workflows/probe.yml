@@ -1,0 +1,30 @@
+name: probe
+
+# End-to-end watch on a runner with normal network: real model, real tools, no Telegram.
+# The replies are printed verbatim in the job log.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run the probe
+        env:
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          ARAX_PROVIDER_ORDER: nvidia,groq,deepseek
+          ARAX_UTC_OFFSET_MIN: "330"
+          ARAX_TZ_NAME: "IST, UTC+5:30"
+          ARAX_OWNER_NAME: Aarav
+          ARAX_MAX_TOKENS: "3000"
+        run: python3 probe.py

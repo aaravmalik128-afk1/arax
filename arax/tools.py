@@ -26,7 +26,7 @@ from typing import Any, Callable
 # the file system, a shell or money needs an approval.
 LOW_RISK_DEFAULT = ("now", "recall", "remember", "task_add", "task_done", "task_list",
                     "schedule_list", "memory_stats", "audit_verify", "web_get", "remind",
-                    "delegate", "worker_status")
+                    "delegate", "worker_status", "weather")
 
 MAX_FILE_BYTES = 200_000
 
@@ -130,6 +130,9 @@ class ToolKit:
         self.register(ToolSpec(
             "web_get", "Fetch a public web page as text.", self._web_get,
             required=("url",), low_risk=True))
+        self.register(ToolSpec(
+            "weather", "Current weather for a city, in Celsius, from wttr.in.", self._weather,
+            required=("city",), low_risk=True))
         self.register(ToolSpec(
             "write_file", "Write a text file inside the Arax workspace.", self._write_file,
             required=("path", "content")))
@@ -510,6 +513,18 @@ class ToolKit:
             raise RuntimeError(f"{reason} [{url}]" + (f" ({hint})" if hint else "") + (f": {body}" if body else "")) from exc
         text = _to_metric(raw.decode("utf-8", "replace"))
         return {"url": url, "status": status, "text": text[:MAX_WEB_BYTES]}
+
+    def _weather(self, city: str) -> dict[str, Any]:
+        """Metric only: wttr.in with &m returns Celsius, and the numbers are parsed, not guessed."""
+        place = str(city or "").strip().replace(" ", "+")
+        url = f"https://wttr.in/{place}?format=%C+%t+%w+%h&m"
+        result = self._web_get(url)
+        text = (result.get("text") or "").strip().splitlines()[0] if result.get("text") else ""
+        temp = re.search(r"(-?\d+)\s*°?C", text)
+        out: dict[str, Any] = {"city": city, "raw": text, "source": "wttr.in", "unit": "C"}
+        if temp:
+            out["temp_c"] = int(temp.group(1))
+        return out
 
     def _write_file(self, path: str, content: str) -> dict[str, Any]:
         target = os.path.abspath(os.path.expanduser(path))
