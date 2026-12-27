@@ -1,0 +1,327 @@
+"""Model router: the one place that decides which free provider answers a turn.
+
+Three OpenAI-compatible providers, each with its own free key:
+
+    nvidia    NVIDIA_API_KEY    integrate.api.nvidia.com
+    groq      GROQ_API_KEY      api.groq.com
+    deepseek  DEEPSEEK_API_KEY  api.deepseek.com
+
+Keys are read from the environment at start time and never stored in the repo.
+Every call is booked in a quota ledger (per provider, per day). A provider that
+fails, or has used up its daily quota, raises. The router does not answer from
+another provider unless ARAX_ALLOW_FALLBACK=1, and then every switch is recorded
+as a router.fallback event and named on the completion. Nothing is ever answered
+by a substitute model or a canned reply without saying so.
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import threading
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+
+@dataclass(frozen=True)
+class ProviderSpec:
+    name: str
+    base_url: str
+    env_key: str
+    model: str
+
+
+SPECS: dict[str, ProviderSpec] = {
+    "nvidia": ProviderSpec("nvidia", "https://integrate.api.nvidia.com/v1",
+                           "NVIDIA_API_KEY", "nvidia/nemotron-3.5-lightning-30b-a3b"),
+    "groq": ProviderSpec("groq", "https://api.groq.com/openai/v1",
+                         "GROQ_API_KEY", "llama-3.3-70b-versatile"),
+    "deepseek": ProviderSpec("deepseek", "https://api.deepseek.com/v1",
+                             "DEEPSEEK_API_KEY", "deepseek-chat"),
+}
+DEFAULT_ORDER = ("nvidia", "groq", "deepseek")
+DEFAULT_DAILY_REQUESTS = 200
+
+
+class RouterError(RuntimeError):
+    """Base class for every routing failure."""
+
+
+class NoProviderError(RouterError):
+    """No usable key: nothing can answer until the user adds one."""
+
+
+class ProviderError(RouterError):
+    """A provider was tried and failed (HTTP error, timeout, bad payload)."""
+
+    def __init__(self, provider: str, message: str):
+        super().__init__(f"{provider}: {message}")
+        self.provider = provider
+        self.message = message
+
+
+class QuotaExceeded(RouterError):
+    """The provider's daily quota in the ledger is used up."""
+
+    def __init__(self, provider: str, used: int, limit: int):
+        super().__init__(f"{provider}: daily quota used up ({used}/{limit} requests today)")
+        self.provider = provider
+        self.used = used
+        self.limit = limit
+
+
+@dataclass
+class Completion:
+    text: str
+    provider: str
+    model: str
+    attempts: list[dict[str, Any]] = field(default_factory=list)
+    fallback_from: str | None = None
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "text": self.text, "provider": self.provider, "model": self.model,
+            "attempts": self.attempts, "fallback_from": self.fallback_from,
+            "prompt_tokens": self.prompt_tokens, "completion_tokens": self.completion_tokens,
+        }
+
+
+def _today() -> str:
+    return datetime.datetime.now().strftime("%Y-%m-%d")
+
+
+class QuotaLedger:
+    """Per-provider, per-day request and token counts, persisted to JSON."""
+
+    def __init__(self, path: str, limits: dict[str, int] | None = None,
+                 default_limit: int = DEFAULT_DAILY_REQUESTS):
+        self.path = path
+        self.limits = dict(limits or {})
+        self.default_limit = default_limit
+        self._lock = threading.Lock()
+        self._data: dict[str, Any] = {"days": {}}
+        self._load()
+
+    def _load(self) -> None:
+        try:
+            with open(self.path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            if isinstance(data, dict) and isinstance(data.get("days"), dict):
+                self._data = data
+        except (OSError, ValueError):
+            pass
+
+    def _save(self) -> None:
+        directory = os.path.dirname(self.path)
+        if directory:
+            os.makedirs(directory, exist_ok=True)
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(self._data, fh, indent=1, sort_keys=True)
+        os.replace(tmp, self.path)
+
+    @staticmethod
+    def _blank() -> dict[str, int]:
+        return {"requests": 0, "prompt_tokens": 0, "completion_tokens": 0}
+
+    def limit(self, provider: str) -> int:
+        return int(self.limits.get(provider, self.default_limit))
+
+    def used(self, provider: str, day: str | None = None) -> dict[str, int]:
+        with self._lock:
+            day_data = self._data["days"].get(day or _today(), {})
+            return dict(day_data.get(provider, self._blank()))
+
+    def remaining(self, provider: str) -> int:
+        return max(self.limit(provider) - self.used(provider)["requests"], 0)
+
+    def check(self, provider: str) -> None:
+        used = self.used(provider)["requests"]
+        limit = self.limit(provider)
+        if used >= limit:
+            raise QuotaExceeded(provider, used, limit)
+
+    def record(self, provider: str, prompt_tokens: int = 0, completion_tokens: int = 0) -> dict[str, int]:
+        with self._lock:
+            days = self._data.setdefault("days", {})
+            bucket = days.setdefault(_today(), {}).setdefault(provider, self._blank())
+            bucket["requests"] += 1
+            bucket["prompt_tokens"] += max(0, int(prompt_tokens or 0))
+            bucket["completion_tokens"] += max(0, int(completion_tokens or 0))
+            # keep 30 days
+            cutoff = (datetime.datetime.now() - datetime.timedelta(days=30)).strftime("%Y-%m-%d")
+            self._data["days"] = {d: v for d, v in days.items() if d >= cutoff}
+            self._save()
+            return dict(bucket)
+
+    def snapshot(self) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for name in SPECS:
+            out[name] = {"used": self.used(name), "limit": self.limit(name), "remaining": self.remaining(name)}
+        return out
+
+
+def _default_transport(url: str, payload: dict[str, Any], headers: dict[str, str], timeout: float) -> dict[str, Any]:
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Accept": "application/json", **headers},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", "replace")[:300]
+        raise ProviderError("http", f"HTTP {exc.code}: {body}") from exc
+    except Exception as exc:  # noqa: BLE001 - network failures are expected and reported
+        raise ProviderError("http", f"request failed: {exc}") from exc
+
+
+class Router:
+    """Chooses a provider, enforces quota, and reports every attempt it made."""
+
+    def __init__(self, order: list[str] | None = None, environ: dict[str, str] | None = None,
+                 quota_path: str | None = None, allow_fallback: bool = False,
+                 transport: Callable[..., dict[str, Any]] | None = None,
+                 on_event: Callable[..., Any] | None = None,
+                 limits: dict[str, int] | None = None, timeout: float = 90.0,
+                 model_overrides: dict[str, str] | None = None):
+        self.environ = environ if environ is not None else os.environ
+        raw_order = order or [p.strip() for p in (self.environ.get("ARAX_PROVIDER_ORDER") or "").split(",") if p.strip()]
+        self.order = [p for p in (raw_order or list(DEFAULT_ORDER)) if p in SPECS]
+        self.allow_fallback = allow_fallback
+        self.quota = QuotaLedger(quota_path or "arax_quota.json", limits=limits)
+        self.transport = transport or _default_transport
+        self.on_event = on_event
+        self.timeout = timeout
+        self.model_overrides = dict(model_overrides or {})
+
+    def _emit(self, kind: str, **fields: Any) -> None:
+        if self.on_event is None:
+            return
+        try:
+            self.on_event(kind, **fields)
+        except Exception:  # noqa: BLE001 - logging must never break a model call
+            pass
+
+    def key(self, provider: str) -> str:
+        return (self.environ.get(SPECS[provider].env_key) or "").strip()
+
+    def model(self, provider: str) -> str:
+        return self.model_overrides.get(provider) or SPECS[provider].model
+
+    def configured(self) -> list[str]:
+        return [name for name in self.order if self.key(name)]
+
+    def missing_keys(self) -> list[str]:
+        return [SPECS[name].env_key for name in self.order if not self.key(name)]
+
+    def status(self) -> list[dict[str, Any]]:
+        rows = []
+        for name in self.order:
+            used = self.quota.used(name)
+            rows.append({
+                "provider": name,
+                "model": self.model(name),
+                "key_set": bool(self.key(name)),
+                "env_key": SPECS[name].env_key,
+                "requests_today": used["requests"],
+                "daily_limit": self.quota.limit(name),
+                "remaining": self.quota.remaining(name),
+            })
+        return rows
+
+    def complete(self, messages: list[dict[str, str]], provider: str | None = None,
+                 temperature: float = 0.6, max_tokens: int = 1024) -> Completion:
+        if provider is not None and provider not in SPECS:
+            raise NoProviderError(f"unknown provider {provider!r}; known providers: {', '.join(SPECS)}")
+        available = self.configured()
+        if not available:
+            raise NoProviderError(
+                "no model provider configured: set one of "
+                + ", ".join(SPECS[n].env_key for n in self.order)
+                + " in .env (see .env.example)"
+            )
+        start = provider or available[0]
+        if provider and not self.key(provider):
+            raise NoProviderError(
+                f"provider {provider!r} has no key: set {SPECS[provider].env_key} in .env"
+            )
+        chain = [start]
+        if self.allow_fallback:
+            chain += [n for n in available if n != start]
+
+        attempts: list[dict[str, Any]] = []
+        last_error: RouterError | None = None
+        for index, name in enumerate(chain):
+            spec = SPECS[name]
+            try:
+                self.quota.check(name)
+            except QuotaExceeded as exc:
+                attempts.append({"provider": name, "ok": False, "error": str(exc)})
+                last_error = exc
+                self._emit("model.error", provider=name, error=str(exc))
+                continue
+            try:
+                text, usage = self._attempt(name, messages, temperature, max_tokens)
+            except RouterError as exc:
+                attempts.append({"provider": name, "ok": False, "error": str(exc)})
+                last_error = exc
+                self._emit("model.error", provider=name, error=str(exc))
+                if index + 1 < len(chain):
+                    self._emit("router.fallback", provider=name, to=chain[index + 1], reason=str(exc))
+                continue
+            attempts.append({"provider": name, "ok": True})
+            return Completion(
+                text=text, provider=name, model=self.model(name), attempts=attempts,
+                fallback_from=(chain[0] if index > 0 else None),
+                prompt_tokens=usage.get("prompt_tokens", 0),
+                completion_tokens=usage.get("completion_tokens", 0),
+            )
+
+        tried = ", ".join(a["provider"] for a in attempts)
+        if len(chain) == 1 and not self.allow_fallback:
+            raise ProviderError(start, f"{last_error} (fallback is off: set ARAX_ALLOW_FALLBACK=1 to allow it)")
+        raise RouterError(f"every provider failed ({tried}): {last_error}")
+
+    def _attempt(self, provider: str, messages: list[dict[str, str]], temperature: float,
+                 max_tokens: int) -> tuple[str, dict[str, int]]:
+        spec = SPECS[provider]
+        payload = {
+            "model": self.model(provider),
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        headers = {"Authorization": f"Bearer {self.key(provider)}"}
+        try:
+            body = self.transport(spec.base_url.rstrip("/") + "/chat/completions", payload, headers, self.timeout)
+        except ProviderError as exc:
+            raise ProviderError(provider, exc.message) from exc
+        except TypeError:
+            # a two-argument transport (url, payload) from a test or another tool
+            body = self.transport(spec.base_url.rstrip("/") + "/chat/completions", payload)
+        except Exception as exc:  # noqa: BLE001 - reported as a provider failure
+            raise ProviderError(provider, f"request failed: {exc}") from exc
+        try:
+            content = (body["choices"][0]["message"].get("content") or "").strip()
+        except (KeyError, IndexError, TypeError, AttributeError) as exc:
+            raise ProviderError(provider, f"unexpected response shape: {str(body)[:200]}") from exc
+        if not content:
+            raise ProviderError(provider, "empty answer from the model")
+        usage = body.get("usage") or {}
+        prompt_tokens = int(usage.get("prompt_tokens") or 0)
+        completion_tokens = int(usage.get("completion_tokens") or 0)
+        if not prompt_tokens:
+            prompt_tokens = sum(len(str(m.get("content") or "")) for m in messages) // 4
+        if not completion_tokens:
+            completion_tokens = len(content) // 4
+        self.quota.record(provider, prompt_tokens, completion_tokens)
+        return content, {"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens}

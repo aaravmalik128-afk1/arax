@@ -1,0 +1,18 @@
+[project]
+name = "arax"
+version = "0.1.0"
+description = "Arax: a small self-hosted personal agent with a task ledger, approval gates, an audit chain and a model router"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+arax = "arax.cli:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

@@ -1,0 +1,55 @@
+Arax
+Copyright (c) 2026 Aarav Malik
+Licensed under the MIT License (see LICENSE).
+
+This project contains code copied or adapted from other MIT-licensed work.
+
+1. UNY (repository: uny-aurotrone, https://github.com/aurotrone/uny-aurotrone)
+   Copyright (c) the Aurotrone Foundation and UNY contributors
+   License: MIT (full text at the end of this file)
+
+   Copied into arax/core/, unchanged except where noted:
+     ledger.py, schedules.py, gates.py, memory.py, connectors.py,
+     audit.py, usage.py, vault.py
+
+   Modifications to those files: the default state file names were changed
+   from uny_*.json to arax_*.json, the default audit actor name from "uny" to
+   "arax", the usage-tracker docstring path from ~/.uny to ~/.arax, and a
+   package __init__ was added. No logic was changed.
+
+   Adapted: arax/telegram.py is a cut-down version of
+   uny/channels/telegram.py. Long polling, per-chat queues, typing refresh and
+   the worker watchdog are kept; voice notes, photos, documents, video and
+   text-to-speech are removed.
+
+   Copied tests: tests/test_ledger.py, tests/test_gates.py,
+   tests/test_memory_audit.py, tests/test_schedules.py, tests/test_usage.py.
+   Only the import paths changed (uny.* -> arax.core.*).
+
+2. Ideas only, no code copied, from:
+   - aakash (https://github.com/aurotrone/aakash), AGPL-3.0. Its browser
+     automation layout informed the tool registry design; no code was taken.
+   - auroloop (https://github.com/aurotrone/auroloop), Polyform Shield for the
+     platform half. Its scheduling and run-history ideas informed the event
+     stream and the observation page; no code was taken.
+
+----------------------------------------------------------------------
+MIT License (UNY)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
