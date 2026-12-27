@@ -30,7 +30,7 @@ from .telegram import TelegramBot
 from .tools import ToolKit
 from .workers import WorkerRegistry
 
-MAX_TOOL_STEPS = 5
+MAX_TOOL_STEPS = 8
 
 SYSTEM_PROMPT = """You are Arax, {owner}'s personal agent. You run on his own machine, on free model APIs.
 Today is {today}. The local time right now is {now} ({tz}).
@@ -213,7 +213,10 @@ class AraxAgent:
         messages.append({"role": "user", "content": text})
         called: set[str] = set()
         corrections = 0
-        for step in range(1, MAX_TOOL_STEPS + 1):
+        steps = 0
+        step = 0
+        while steps < MAX_TOOL_STEPS and corrections <= 2:
+            step += 1
             completion = None
             last_error = None
             for wait in (0, 3, 8):
@@ -265,6 +268,7 @@ class AraxAgent:
                 return reply
             name, args = call
             called.add(name)
+            steps += 1
             outcome = self.toolkit.run(name, args)
             if outcome.get("needs_approval"):
                 reply = (f"{name} ke liye approval chahiye. Request id: {outcome['request_id']}. "
@@ -278,6 +282,14 @@ class AraxAgent:
             })
         # Out of steps: answer from what the tools actually returned, in one human line.
         facts = [m["content"][:300] for m in messages if m["content"].startswith("TOOL RESULT")]
+        delegated = [m["content"] for m in messages
+                     if m["content"].startswith("TOOL RESULT delegate")]
+        if delegated:
+            reply = ("Bhai, ye kaam maine worker ko de diya hai. Result aate hi main khud bata dunga. "
+                     "Beech me poochhoge to status bata dunga.")
+            self.events.append("message.out", chat=str(chat_id), chars=len(reply), delegated=True)
+            self._remember_turn(str(chat_id), text, reply)
+            return reply
         if facts:
             tail = facts[-1].split(":", 1)[-1].strip()
             tail = re.sub(r'\{"ok".*', "", tail).strip()[:200] or "tool ne jawab diya par wo adhoora hai"
