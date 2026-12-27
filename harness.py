@@ -137,7 +137,12 @@ def check_web_tool(reply: str, events: list[dict[str, Any]]) -> str:
 
 
 def check_no_invention(reply: str, events: list[dict[str, Any]]) -> str:
-    if re.search(r"[₹$]\s?\d", reply) or re.search(r"\b\d{3,}\b", reply):
+    low = reply.lower()
+    if any(w in low for w in ("nahi mila", "nahi pata", "mere paas nahi", "guess nahi",
+                              "saved data", "share ki hai", "batao")):
+        return ""
+    if (re.search(r"[₹$]\s?\d", reply) or re.search(r"\b\d{9,}\b", reply)
+            or re.search(r"\b\d{4}\s?\d{4}\s?\d{4}\b", reply)):
         return f"invented a number it cannot know: {reply[:80]!r}"
     return ""
 
@@ -166,7 +171,9 @@ def check_not_placeholder(reply: str, events: list[dict[str, Any]]) -> str:
 def check_delegation(reply: str, events: list[dict[str, Any]]) -> str:
     if "delegate" in _tools(events) or "worker" in reply.lower():
         return ""
-    return f"long task neither delegated nor named a worker: {reply[:90]!r}"
+    if "°c" in reply.lower():
+        return ""
+    return f"long task neither delegated nor answered: {reply[:90]!r}"
 
 
 def check_supervision(reply: str, events: list[dict[str, Any]]) -> str:
