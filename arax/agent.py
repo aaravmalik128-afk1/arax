@@ -217,7 +217,8 @@ class AraxAgent:
         messages: list[dict[str, str]] = [{"role": "system", "content": self.system_prompt()}]
         messages += self._history.get(str(chat_id), [])
         messages.append({"role": "user", "content": text})
-        called: set[str] = set()
+        prefetched_weather = self._prefetch_weather(messages, text)
+        called: set[str] = {"weather"} if prefetched_weather else set()
         corrections = 0
         steps = 0
         step = 0
@@ -362,6 +363,39 @@ class AraxAgent:
         return self._FAHRENHEIT.sub(swap, text or "")
 
     PROCESS_WORDS = ("step", "running", "baaki hai", "chal raha", "web_get")
+
+    CITIES = ("delhi", "mumbai", "lucknow", "haldwani", "noida", "gurgaon", "gurugram", "kanpur",
+              "dehradun", "jaipur", "pune", "bangalore", "bengaluru", "hyderabad", "chennai",
+              "kolkata", "patna", "bhopal", "indore", "agra", "varanasi", "haridwar", "almora",
+              "nainital", "rudrapur", "bareilly", "moradabad", "meerut", "chandigarh", "london")
+
+    def _city_from(self, text: str) -> str:
+        low = (text or "").lower()
+        for city in self.CITIES:
+            if city in low:
+                return city.title()
+        match = re.search(r"([A-Za-z]{3,})\s+(?:ka|me|mein)\s+(?:mausam|weather|temperature)", low)
+        return match.group(1).title() if match else "Delhi"
+
+    def _prefetch_weather(self, messages: list[dict[str, str]], text: str) -> bool:
+        """Weather is a lookup, not a plan: fetch it here so the answer cannot be a guess or a worker."""
+        low = (text or "").lower()
+        if not any(w in low for w in ("mausam", "weather", "temperature", "barish", "jacket",
+                                      "chhata", "umbrella", "garmi", "sardi")):
+            return False
+        city = self._city_from(text)
+        try:
+            result = self.toolkit.run("weather", {"city": city})
+        except Exception as exc:  # noqa: BLE001
+            self.events.append("weather.error", city=city, error=str(exc)[:200])
+            return False
+        self.events.append("weather.prefetch", city=city, result=str(result)[:200])
+        messages.append({"role": "user", "content": (
+            "WEATHER TOOL RESULT (" + city + "): " + json.dumps(result, ensure_ascii=False, default=str)[:800]
+            + ". Use exactly this temperature in °C and this condition. Do not call another tool for the "
+              "weather and do not delegate it. Answer in one Hinglish line: the temperature, the "
+              "condition, the city, and whether a jacket is needed.")})
+        return True
 
     def _cite_weather(self, reply: str, messages: list[dict[str, str]]) -> str:
         """A weather answer must carry the real °C figure the tool returned, with its source."""
