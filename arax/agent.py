@@ -214,11 +214,24 @@ class AraxAgent:
         called: set[str] = set()
         corrections = 0
         for step in range(1, MAX_TOOL_STEPS + 1):
-            try:
-                completion = self.router.complete(messages, max_tokens=self.max_tokens)
-            except RouterError as exc:
-                self.events.append("model.error", error=str(exc), step=step)
-                return f"Model se baat nahi ho payi: {exc}"
+            completion = None
+            last_error = None
+            for wait in (0, 3, 8):
+                if wait:
+                    time.sleep(wait)
+                try:
+                    completion = self.router.complete(messages, max_tokens=self.max_tokens)
+                    break
+                except RouterError as exc:
+                    last_error = exc
+                    self.events.append("model.error", error=str(exc), step=step, waited=wait)
+            if completion is None:
+                # Never hand him the plumbing: one short human line, said plainly.
+                reply = ("Bhai, model se abhi baat nahi ho rahi"
+                         + (f" ({last_error})" if self.environ.get("ARAX_DEBUG_ERRORS") == "1" else "")
+                         + ". Do minute baad phir bolo, main try karta hoon.")
+                self.events.append("message.out", chat=str(chat_id), chars=len(reply), provider_down=True)
+                return reply
             self.events.append("model.call", provider=completion.provider, model=completion.model,
                                step=step, fallback_from=completion.fallback_from,
                                prompt_tokens=completion.prompt_tokens,

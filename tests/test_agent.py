@@ -76,8 +76,9 @@ def test_no_provider_says_so(tmp_path):
     script = Script(["never reached"])
     a = agent(tmp_path, script, environ={})
     reply = a.handle_message(42, "hi")
-    assert reply.startswith("Model se baat nahi ho payi")
-    assert "NVIDIA_API_KEY" in reply
+    # No provider: one short human line, never the plumbing and never a made-up answer.
+    assert "baat nahi ho rahi" in reply
+    assert "HTTP" not in reply and "NVIDIA_API_KEY" not in reply
     assert script.calls == []
 
 

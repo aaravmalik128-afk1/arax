@@ -6,7 +6,7 @@ name: arax
 
 on:
   schedule:
-    - cron: "0 */6 * * *"   # a fresh long-poll every 6 hours
+    - cron: "*/20 * * * *"  # a fresh long-poll every 20 minutes, so state is saved often
   workflow_dispatch:
 
 concurrency:
@@ -19,7 +19,7 @@ permissions:
 jobs:
   poll:
     runs-on: ubuntu-latest
-    timeout-minutes: 355
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -55,7 +55,7 @@ jobs:
           ARAX_OWNER_NAME: Aarav
           ARAX_MAX_TOKENS: "3000"
         run: |
-          timeout --signal=INT 20000 python3 -m arax start || true
+          timeout --signal=INT 1020 python3 -m arax start || true
 
       - name: Save Arax state back to the state branch
         if: always()
