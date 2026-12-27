@@ -239,6 +239,12 @@ class AraxAgent:
         prefetched_weather = self._prefetch_weather(messages, text)
         self._prefetch_site(messages, text)
         self._site_finding = self._finding_from_tools(messages)
+        if self._site_finding:
+            # The check already answered the question. Speak it, do not plan around it.
+            reply = self._scrub(self._site_finding)
+            self.events.append("message.out", chat=str(chat_id), chars=len(reply), from_site_check=True)
+            self._remember_turn(str(chat_id), text, reply)
+            return reply
         called: set[str] = {"weather"} if prefetched_weather else set()
         corrections = 0
         steps = 0
