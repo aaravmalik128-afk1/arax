@@ -1,0 +1,70 @@
+name: arax
+
+# The bot has to stay reachable on a free runner, so: a long-polling run that keeps
+# the Telegram connection open, restarted by cron, with its state kept on a branch
+# so tasks, reminders, history and workers survive between runs.
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"   # a fresh long-poll every 6 hours
+  workflow_dispatch:
+
+concurrency:
+  group: arax-bot
+  cancel-in-progress: false   # a new run must not kill the one that is answering
+
+permissions:
+  contents: write
+
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Restore Arax state from the state branch
+        run: |
+          mkdir -p "$HOME/.arax"
+          if git fetch origin arax-state --depth=1 2>/dev/null; then
+            git checkout FETCH_HEAD -- .arax 2>/dev/null || true
+            if [ -d .arax ]; then cp -a .arax/. "$HOME/.arax/"; fi
+          fi
+          ls -la "$HOME/.arax" || true
+
+      - name: Install test deps
+        run: pip install -q pytest
+
+      - name: Unit suite
+        run: python3 -m pytest -q
+
+      - name: Guard harness (no model calls)
+        run: python3 harness.py --offline --limit 40
+
+      - name: Long-poll the bot
+        env:
+          ARAX_TELEGRAM_TOKEN: ${{ secrets.ARAX_TELEGRAM_TOKEN }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          ARAX_PROVIDER_ORDER: nvidia,groq,deepseek
+          ARAX_UTC_OFFSET_MIN: "330"
+          ARAX_TZ_NAME: "IST, UTC+5:30"
+          ARAX_OWNER_NAME: Aarav
+          ARAX_MAX_TOKENS: "3000"
+        run: |
+          timeout --signal=INT 20000 python3 -m arax start || true
+
+      - name: Save Arax state back to the state branch
+        if: always()
+        run: |
+          rm -rf .arax
+          cp -a "$HOME/.arax" .arax
+          git config user.name "arax-bot"
+          git config user.email "arax@users.noreply.github.com"
+          git checkout --orphan arax-state-tmp
+          git add -f .arax
+          git commit -m "state: $(date -u +%FT%TZ)" || echo "nothing to save"
+          git push -f origin HEAD:arax-state

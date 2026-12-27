@@ -71,7 +71,10 @@ class Scheduler:
         self._lock = threading.Lock()
         self._load()
 
-    def _load(self) -> None:
+    def _load(self, replace: bool = False) -> None:
+        """Read the store. replace=True drops memory first, so another process's writes are seen."""
+        if replace:
+            self._items = {}
         if not os.path.exists(self.store_path):
             return
         with open(self.store_path, "r", encoding="utf-8") as fh:
@@ -92,6 +95,7 @@ class Scheduler:
               payload: dict[str, Any] | None = None, duty_state: str = "",
               next_run: float | None = None) -> Schedule:
         with self._lock:
+            self._load(replace=True)
             s = Schedule(id=uuid.uuid4().hex[:12], name=name, run_every=seconds, action=action,
                          payload=dict(payload or {}), duty_state=duty_state,
                          next_run=next_run if next_run is not None else _now())
@@ -102,6 +106,7 @@ class Scheduler:
     def once(self, name: str, when: float, action: str,
              payload: dict[str, Any] | None = None, duty_state: str = "") -> Schedule:
         with self._lock:
+            self._load(replace=True)
             s = Schedule(id=uuid.uuid4().hex[:12], name=name, run_at=when, action=action,
                          payload=dict(payload or {}), duty_state=duty_state, next_run=when)
             self._items[s.id] = s
@@ -114,6 +119,7 @@ class Scheduler:
     def update(self, schedule_id: str, **changes: Any) -> Schedule:
         """Amend a schedule in place: payload, timing, duty_state, name."""
         with self._lock:
+            self._load(replace=True)
             s = self._items[schedule_id]
             for k, v in changes.items():
                 if hasattr(s, k):
@@ -140,6 +146,7 @@ class Scheduler:
 
     def cancel(self, schedule_id: str) -> bool:
         with self._lock:
+            self._load(replace=True)
             if schedule_id in self._items:
                 del self._items[schedule_id]
                 self._save()
@@ -206,12 +213,14 @@ class Scheduler:
 
     def list_all(self) -> list[dict[str, Any]]:
         """Every schedule with a status line, paused and stood-down included."""
+        self._load(replace=True)
         now = _now()
         rows = []
         for s in self._items.values():
             rows.append({
                 "id": s.id, "name": s.name, "action": s.action,
                 "recurring": s.run_every is not None,
+                "run_at": s.run_at, "payload": dict(s.payload),
                 "next_run": s.next_run, "due_now": s.enabled and not s.paused and s.next_run <= now,
                 "status": s.status_line(), "duty_state": s.duty_state,
                 "last_ran_at": s.last_ran_at,

@@ -6,6 +6,7 @@ approved and done) and the event stream (what it was doing, step by step).
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import re
@@ -27,11 +28,22 @@ from .events import EventStream
 from .router import Router, RouterError
 from .telegram import TelegramBot
 from .tools import ToolKit
+from .workers import WorkerRegistry
 
 MAX_TOOL_STEPS = 3
 
 SYSTEM_PROMPT = """You are Arax, {owner}'s personal agent. You run on his own machine, on free model APIs.
-Today is {today}. The owner writes in Hinglish; answer in the same language and tone he uses, short and direct.
+Today is {today}. The local time right now is {now} ({tz}).
+
+You are the front desk. Always answer with something real and specific; never send a placeholder
+like "(Waiting for your next instruction.)" or an empty line, and never go silent waiting for him.
+Work that needs more than a step or two (research, checking a site, long writing) goes to a
+background worker with delegate; tell him which worker has it and that you will report when it lands.
+You can hold several workers at once. When he asks what is happening, call worker_status and report
+the real states, not a guess.
+
+The owner writes in Hinglish: short, Roman-script Hindi-English. Answer the same way, in Roman
+script (never Devanagari), short and direct.
 
 You can use one tool per turn. To use a tool, reply with only this JSON and nothing else:
 {{"tool": "<name>", "args": {{...}}}}
@@ -40,10 +52,30 @@ Tools:
 {tools}
 
 Rules:
-- Never invent a tool result. If a tool fails, say what failed.
+- Never invent a tool result. Never state a time, date, price or fact that did not come from a tool
+  or from this prompt. For any question about the current time or date, call now first.
+- When he asks to be reminded at a time, call remind with when as "YYYY-MM-DDTHH:MM" in local time
+  and text as what to remind him about. Never promise a reminder you did not schedule.
 - Anything that writes, sends or spends needs the owner's approval; if a tool comes back with
   needs_approval, tell him the request id instead of trying again.
-- If no tool is needed, reply in plain text.
+- If no tool is needed, reply in plain text: one or two lines, the actual answer, no filler.
+- Put one useful detail with the answer: the time with the day and date, weather with the city and
+  what it feels like, a reminder with the exact time it will fire. Not a paragraph, one short line.
+- Every reply is in Hinglish Roman script, including one-line confirmations. Use the units he uses:
+  degrees Celsius, kilometres, rupees. Never report a number a tool did not give you.
+- Say the time the way a person says it ("10:26 PM"), never "22:26 baje". When you have set a
+  reminder, say it is set for that time, not that you have already reminded him.
+- For a relative time ("3 minute baad", "kal subah"), pass remind's when as "in N minutes" or
+  compute the local clock time from the now tool result. Never guess the clock time.
+"""
+
+WORKER_PROMPT = """You are a background worker for Arax, {owner}'s agent. Do the one task you are
+given, then answer with the result in Hinglish (Roman script), specific and short. Today is {today}.
+Use one tool per turn by replying with only this JSON: {{"tool": "<name>", "args": {{...}}}}
+Tools:
+{tools}
+Never invent a tool result. If a tool fails, try another way; if everything fails, say what you tried
+and what failed.
 """
 
 _FENCE = re.compile(r"^```[a-zA-Z]*\s*|\s*```$")
@@ -100,6 +132,7 @@ class AraxAgent:
         self.scheduler = Scheduler(store_path=state("schedules.json"), audit=self.audit)
         self.connectors = Connectors(self.audit, store_path=state("connectors.json"))
         self.usage = UsageTracker(state("usage.json"))
+        self.workers = WorkerRegistry(state("workers.json"), events=self.events)
         self.egress = EgressGuard(state("egress.json"))
         self.router = Router(
             environ=self.environ,
@@ -117,18 +150,24 @@ class AraxAgent:
                 if self.environ.get(f"ARAX_MODEL_{name.upper()}")
             },
         )
+        # Guards police what the model says. A test transport is not the model, unless the
+        # harness asks for them (ARAX_GUARD_SCRIPTED=1) so it can exercise the guards itself.
+        self._scripted = transport is not None and self.environ.get("ARAX_GUARD_SCRIPTED") != "1"
         self.allow_shell = env_bool(self.environ, "ARAX_ALLOW_SHELL", False) if allow_shell is None else allow_shell
         self.toolkit = ToolKit(
             connectors=self.connectors, gates=self.gates, events=self.events, audit=self.audit,
             ledger=self.ledger, memory=self.memory, scheduler=self.scheduler,
             egress=self.egress, home=self.home, allow_shell=self.allow_shell,
         )
+        self.toolkit.workers = self.workers
+        self.toolkit.worker_runner = self.run_worker
         self.owner_chat_id = owner_chat_id if owner_chat_id is not None else (
             env_int(self.environ, "ARAX_OWNER_CHAT_ID", 0) or None)
         self.owner_name = env_str(self.environ, "ARAX_OWNER_NAME", "the owner")
         self.max_tokens = env_int(self.environ, "ARAX_MAX_TOKENS", 900)
         self.history_limit = env_int(self.environ, "ARAX_HISTORY_MESSAGES", 8)
-        self._history: dict[str, list[dict[str, str]]] = {}
+        self._history_path = state("history.json")
+        self._history: dict[str, list[dict[str, str]]] = self._load_history()
 
         self.scheduler.register("heartbeat", self._heartbeat)
         self.scheduler.register("memory_purge", self._purge_memory)
@@ -139,10 +178,21 @@ class AraxAgent:
         self.audit.record("agent.start", {"home": self.home, "version": __version__})
 
     # ---- the conversation loop ------------------------------------------
+    def local_now(self) -> datetime.datetime:
+        """Wall-clock time where the owner lives, from a fixed offset (no tzdata needed)."""
+        try:
+            minutes = int(self.environ.get("ARAX_UTC_OFFSET_MIN", "330"))
+        except ValueError:
+            minutes = 330
+        return datetime.datetime.now(datetime.timezone(datetime.timedelta(minutes=minutes)))
+
     def system_prompt(self) -> str:
+        now = self.local_now()
         return SYSTEM_PROMPT.format(
             owner=self.owner_name,
-            today=time.strftime("%A, %d %B %Y"),
+            today=now.strftime("%A, %d %B %Y"),
+            now=now.strftime("%I:%M %p").lstrip("0"),
+            tz=self.environ.get("ARAX_TZ_NAME", "IST, UTC+5:30"),
             tools=self.toolkit.prompt_block(),
         )
 
@@ -155,10 +205,14 @@ class AraxAgent:
             self.events.append("message.refused", chat=str(chat_id), reason="not the owner chat")
             self.audit.record("message.refused", {"chat": str(chat_id)})
             return "Ye bot private hai."
+        self.toolkit.chat_id = chat_id
+        self.toolkit.user_text = text
         self.events.append("message.in", chat=str(chat_id), text=text[:600])
         messages: list[dict[str, str]] = [{"role": "system", "content": self.system_prompt()}]
         messages += self._history.get(str(chat_id), [])
         messages.append({"role": "user", "content": text})
+        called: set[str] = set()
+        corrections = 0
         for step in range(1, MAX_TOOL_STEPS + 1):
             try:
                 completion = self.router.complete(messages, max_tokens=self.max_tokens)
@@ -173,10 +227,28 @@ class AraxAgent:
             call = parse_tool_call(completion.text)
             if call is None:
                 reply = completion.text.strip()
+                gap = self._claim_gap(text, reply, called)
+                if gap and corrections >= 2:
+                    # Two attempts and still nothing behind it: say so instead of passing it on.
+                    reply = ("Bhai, ye maine actually nahi kiya — is turn me koi tool result nahi aaya. "
+                             "Batao kaise karun?")
+                    self._remember_turn(str(chat_id), text, reply)
+                    self.events.append("message.out", chat=str(chat_id), chars=len(reply),
+                                       honest_fallback=True)
+                    return reply
+                if gap and corrections < 2:
+                    # It answered without doing the work. Send it back to do it, rather than
+                    # passing on a claim nothing stands behind.
+                    corrections += 1
+                    self.events.append("claim.retry", reason=gap[:200], step=step)
+                    messages.append({"role": "assistant", "content": completion.text})
+                    messages.append({"role": "user", "content": "CHECK FAILED: " + gap})
+                    continue
                 self._remember_turn(str(chat_id), text, reply)
                 self.events.append("message.out", chat=str(chat_id), chars=len(reply))
                 return reply
             name, args = call
+            called.add(name)
             outcome = self.toolkit.run(name, args)
             if outcome.get("needs_approval"):
                 reply = (f"{name} ke liye approval chahiye. Request id: {outcome['request_id']}. "
@@ -192,6 +264,62 @@ class AraxAgent:
         self.events.append("message.out", chat=str(chat_id), chars=len(reply), stopped="step_limit")
         return reply
 
+    HINGLISH_WORDS = ("hai", "hain", "ho", "kar", "karo", "kro", "nahi", "nahin", "kal", "aaj",
+                      "baje", "bhai", "mein", "main", "tum", "aap", "abhi", "yaad", "baad",
+                      "ke", "ka", "ki", "gaya", "diya", "hoga", "wala", "raha", "kya", "bhi",
+                      "subah", "sham", "raat", "mausam", "pani", "kaam", "bata", "bataya", "dena")
+
+    def _looks_hinglish(self, reply: str) -> bool:
+        words = [w.strip(".,!?;:()\"'") for w in (reply or "").lower().split()]
+        if len(words) < 3:
+            return True
+        return any(w in self.HINGLISH_WORDS for w in words)
+
+    def _claim_gap(self, user_text: str, reply: str, called: set[str]) -> str:
+        """What the reply claims that no tool backed up this turn ('' when it is honest)."""
+        asked = (user_text or "").lower()
+        said = (reply or "").lower()
+        reminder_ask = any(w in asked for w in ("yaad dila", "yaad rakh", "remind", "reminder"))
+        reminder_claim = any(w in said for w in ("yaad dila", "reminder", "remind", "schedule kar"))
+        if (reminder_ask or reminder_claim) and "remind" not in called:
+            return ("He asked for a reminder and you did not call remind. Call remind now: when as "
+                    "'in N minutes' for a relative ask or 'YYYY-MM-DDTHH:MM' local time, text as what to remind him about. If you cannot, "
+                    "say plainly that you could not set it.")
+        placeholders = ("waiting for your next", "how can i help", "kya help chahiye", "i am here to help")
+        if not said.strip() or any(w in said for w in placeholders):
+            return ("That is a placeholder, not an answer. Answer what he actually said, in Hinglish, "
+                    "one or two lines; if he asked for work, call a tool or hand it to a worker with delegate.")
+        claim = ("kar diya", "set hai", "laga diya", "bhej diya", "save kar diya",
+                 "add kar diya", "ho gaya hai", "bhej di", "kar diye")
+        if any(w in said for w in claim) and not called:
+            return ("You said it was done but no tool ran this turn. Call the tool that does it now; "
+                    "if you cannot, say plainly that you could not and what failed.")
+        if not self._scripted and not self._looks_hinglish(reply):
+            return ("That reply is not in Hinglish. Write the same answer again in Roman-script "
+                    "Hinglish, the way he writes (e.g. \"Abhi 10:33 PM hai, Sunday 27 Dec\").")
+        weather_ask = any(w in asked for w in ("mausam", "weather", "temperature", "garmi", "sardi", "barish"))
+        if weather_ask and "web_get" not in called:
+            return ("You answered a weather question without calling web_get. Call web_get on a real "
+                    "source (https://wttr.in/<city>?format=3&m) and answer only from what it returns, in °C.")
+        return ""
+
+    def _load_history(self) -> dict[str, list[dict[str, str]]]:
+        try:
+            with open(self._history_path, "r", encoding="utf-8") as fh:
+                raw = json.load(fh)
+            return {str(k): list(v) for k, v in raw.items() if isinstance(v, list)}
+        except (OSError, ValueError):
+            return {}
+
+    def _save_history(self) -> None:
+        tmp = self._history_path + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(self._history, fh, ensure_ascii=False)
+            os.replace(tmp, self._history_path)
+        except OSError:
+            pass
+
     def _remember_turn(self, chat: str, user_text: str, reply: str) -> None:
         """Keep the last few turns per chat so a follow-up has something to refer to."""
         turns = self._history.setdefault(chat, [])
@@ -199,6 +327,28 @@ class AraxAgent:
         turns.append({"role": "assistant", "content": reply[:1500]})
         if len(turns) > self.history_limit:
             self._history[chat] = turns[-self.history_limit:]
+        self._save_history()
+
+    def run_worker(self, task: str) -> str:
+        """One delegated job: a focused turn loop with no chat history."""
+        now = self.local_now()
+        messages: list[dict[str, str]] = [
+            {"role": "system", "content": WORKER_PROMPT.format(
+                owner=self.owner_name, today=now.strftime("%A, %d %B %Y"),
+                tools=self.toolkit.prompt_block())},
+            {"role": "user", "content": task},
+        ]
+        for _ in range(3):
+            completion = self.router.complete(messages, max_tokens=self.max_tokens)
+            call = parse_tool_call(completion.text)
+            if call is None:
+                return completion.text.strip() or "Worker se koi result nahi aaya."
+            name, args = call
+            outcome = self.toolkit.run(name, args)
+            messages.append({"role": "assistant", "content": completion.text})
+            messages.append({"role": "user", "content": "TOOL RESULT " + name + ": " + json.dumps(
+                outcome, ensure_ascii=False, default=str)[:2000]})
+        return "Worker ne 3 step me kaam poora nahi kiya."
 
     # ---- approvals -------------------------------------------------------
     def ask(self, action: str, detail: dict[str, Any] | None = None,
@@ -266,6 +416,8 @@ class AraxAgent:
     def start_telegram(self, token: str | None = None) -> TelegramBot:
         bot = TelegramBot(token or env_str(self.environ, "ARAX_TELEGRAM_TOKEN"), audit=self.audit,
                           events=self.events)
+        self.scheduler.register("remind", lambda payload: bot.send(int(payload["chat"]), payload["text"]))
+        self.workers.notify = lambda text: bot.send(int(self.owner_chat_id or 0), text)
         self.events.append("agent.start", channel="telegram", bot=str(bot.get_me().get("username", "")))
         bot.run_forever(self.handle_message)
         return bot

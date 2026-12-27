@@ -173,7 +173,9 @@ def _default_transport(url: str, payload: dict[str, Any], headers: dict[str, str
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "Accept": "application/json", **headers},
+        headers={"Content-Type": "application/json", "Accept": "application/json",
+                 "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+                 **headers},
         method="POST",
     )
     try:
@@ -304,8 +306,9 @@ class Router:
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
-        if any(hint in model.lower() for hint in THINKING_MODELS):
-            # reasoning models burn the budget on hidden thinking; ask for the answer only
+        if provider == "nvidia" and any(hint in model.lower() for hint in THINKING_MODELS):
+            # reasoning models burn the budget on hidden thinking; ask for the answer only.
+            # This flag is an NVIDIA/vLLM extension: Groq and DeepSeek reject the field.
             payload["chat_template_kwargs"] = {"enable_thinking": False}
         headers = {"Authorization": f"Bearer {self.key(provider)}"}
         url = spec.base_url.rstrip("/") + "/chat/completions"
