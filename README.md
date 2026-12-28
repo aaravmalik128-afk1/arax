@@ -22,6 +22,11 @@ Telegram:
 python3 -m arax start
 ```
 
+Only `ARAX_OWNER_CHAT_ID` is answered. With no owner set the bot answers nobody and logs
+`message.refused` for every message, because the alternative (answer everyone) hands your model
+keys and tool surface to anyone who finds the bot. `ARAX_ALLOW_ANY_CHAT=1` opens it on purpose for
+local play.
+
 The observation page:
 
 ```bash
@@ -43,7 +48,7 @@ It binds loopback only, because the stream holds your own activity.
 | Model router | `arax/router.py` | NVIDIA, Groq, DeepSeek from environment keys, per-provider daily quota |
 | Telegram | `arax/telegram.py` | long polling, one worker per chat, typing indicator, worker watchdog |
 | Self-observation | `arax/events.py`, `arax/web.py` | one JSONL event stream, `arax observe`, the HTML page |
-| Tests | `tests/` | 76 tests, `python3 -m pytest` (pytest is the only dev dependency) |
+| Tests | `tests/` | 82 tests, `python3 -m pytest` (pytest is the only dev dependency) |
 
 ## How one message is handled
 
@@ -58,6 +63,14 @@ Telegram -> handle_message -> router (which provider, quota left)
 The router never quietly switches providers. If the chosen provider fails or its daily quota is used
 up, the call fails and says why. Set `ARAX_ALLOW_FALLBACK=1` to allow a switch; each one is logged as
 a `router.fallback` event and named on the completion.
+
+## Hosted state
+
+The GitHub Actions bot keeps its state on the `arax-state` branch so a fresh runner can pick it up.
+That branch is public, so it holds exactly one file: `.arax.enc`, the state directory as an
+`openssl enc -aes-256-cbc -pbkdf2` blob keyed by the `STATE_KEY` repo secret (`scripts/state.sh`).
+No plaintext memory, events or history is ever committed. A run without `STATE_KEY` fails loudly
+instead of pushing unencrypted state.
 
 ## Approvals
 

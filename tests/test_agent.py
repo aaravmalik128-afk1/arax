@@ -20,6 +20,7 @@ class Script:
 
 
 def agent(tmp_path, script, environ=None, **kwargs):
+    kwargs.setdefault("owner_chat_id", 42)  # the chat these tests speak from
     return AraxAgent(home=str(tmp_path), environ=dict(ENV if environ is None else environ),
                      transport=script, **kwargs)
 
@@ -88,6 +89,40 @@ def test_owner_chat_filter(tmp_path):
     assert a.handle_message(99, "hi") == "Ye bot private hai."
     assert script.calls == []
     assert a.events.tail(1)[0]["kind"] == "message.refused"
+
+
+def test_owner_guard_fails_closed_without_a_configured_owner(tmp_path):
+    """No owner id and no explicit opt-out: nobody gets answered, not even the first chat."""
+    script = Script(["should not be used"])
+    a = AraxAgent(home=str(tmp_path), environ=dict(ENV), transport=script)
+    assert a.owner_chat_id is None
+    assert a.handle_message(42, "hi") == "Ye bot private hai."
+    assert script.calls == []
+    refused = a.events.tail(1)[0]
+    assert refused["kind"] == "message.refused"
+    assert refused["reason"] == "no owner chat configured"
+    guard = [e for e in a.events.tail(20) if e["kind"] == "owner.guard"][-1]
+    assert guard["mode"] == "closed" and guard["owner_configured"] is False
+
+
+def test_owner_comes_from_the_environment(tmp_path):
+    script = Script(["Haan bhai, bolo."])
+    a = AraxAgent(home=str(tmp_path), environ=dict(ENV, ARAX_OWNER_CHAT_ID="9105966036"),
+                  transport=script)
+    assert a.owner_chat_id == 9105966036
+    assert a.handle_message(555, "hi") == "Ye bot private hai."
+    assert script.calls == []
+    assert a.handle_message(9105966036, "hi") == "Haan bhai, bolo."
+    assert len(script.calls) == 1
+
+
+def test_open_guard_needs_the_explicit_flag(tmp_path):
+    script = Script(["open mode reply"])
+    a = AraxAgent(home=str(tmp_path), environ=dict(ENV, ARAX_ALLOW_ANY_CHAT="1"),
+                  transport=script)
+    assert a.handle_message(555, "hi") == "open mode reply"
+    guard = [e for e in a.events.tail(20) if e["kind"] == "owner.guard"][-1]
+    assert guard["mode"] == "open"
 
 
 def test_status_and_heartbeat(tmp_path):

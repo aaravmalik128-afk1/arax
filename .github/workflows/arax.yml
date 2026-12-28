@@ -28,12 +28,25 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Restore Arax state from the state branch
+      - name: Restore Arax state from the state branch (encrypted)
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
         run: |
+          set -uo pipefail
           mkdir -p "$HOME/.arax"
+          if [ -z "${STATE_KEY:-}" ]; then
+            echo "::error::STATE_KEY secret is not set - the state branch is encrypted, so nothing can be restored"
+            exit 1
+          fi
           if git fetch origin arax-state --depth=1 2>/dev/null; then
-            git checkout FETCH_HEAD -- .arax 2>/dev/null || true
-            if [ -d .arax ]; then cp -a .arax/. "$HOME/.arax/"; fi
+            git checkout FETCH_HEAD -- .arax.enc 2>/dev/null || true
+            if [ -f .arax.enc ]; then
+              bash scripts/state.sh decrypt .arax.enc "$RUNNER_TEMP/arax-state.tar"
+              tar -xf "$RUNNER_TEMP/arax-state.tar" -C "$HOME"
+              rm -f "$RUNNER_TEMP/arax-state.tar" .arax.enc
+            else
+              echo "state branch holds no .arax.enc yet"
+            fi
           fi
           ls -la "$HOME/.arax" || true
 
@@ -55,6 +68,10 @@ jobs:
           ARAX_TZ_NAME: "IST, UTC+5:30"
           ARAX_OWNER_NAME: Aarav
           ARAX_MAX_TOKENS: "3000"
+          # Only this chat gets answered. Without it the bot would serve the owner's
+          # model keys and tool surface to anyone who finds it, so it is set literally
+          # here rather than left to a secret that could silently go missing.
+          ARAX_OWNER_CHAT_ID: "9105966036"
         run: |
           timeout --signal=INT 1020 python3 -m arax start || true
 
@@ -70,14 +87,25 @@ jobs:
             "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/arax.yml/dispatches" \
             -d '{"ref":"main"}' > /dev/null || true
 
-      - name: Save Arax state back to the state branch
+      - name: Save Arax state to the state branch (encrypted)
         if: always()
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
         run: |
-          rm -rf .arax
-          cp -a "$HOME/.arax" .arax
+          set -uo pipefail
+          if [ -z "${STATE_KEY:-}" ]; then
+            echo "::error::STATE_KEY secret is not set - refusing to push state"
+            exit 1
+          fi
+          tar -cf "$RUNNER_TEMP/arax-state.tar" -C "$HOME" .arax
+          bash scripts/state.sh encrypt "$RUNNER_TEMP/arax-state.tar" .arax.enc
+          rm -f "$RUNNER_TEMP/arax-state.tar"
           git config user.name "arax-bot"
           git config user.email "arax@users.noreply.github.com"
           git checkout --orphan arax-state-tmp
-          git add -f .arax
+          # The branch carries one encrypted blob and nothing else: no plaintext state,
+          # no checkout of main, so the branch history cannot leak the owner's messages.
+          git rm -rf --cached . >/dev/null 2>&1 || true
+          git add -f .arax.enc
           git commit -m "state: $(date -u +%FT%TZ)" || echo "nothing to save"
           git push -f origin HEAD:arax-state

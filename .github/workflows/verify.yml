@@ -1,0 +1,65 @@
+name: verify
+
+# Read-only proof for the two things that protect the owner: only his chat is answered,
+# and the public state branch carries no plaintext. Nothing here writes to the repo.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Owner filter (stranger refused, owner answered)
+        env:
+          ARAX_OWNER_CHAT_ID: "9105966036"
+        run: python3 scripts/verify_guard.py
+
+      - name: The owner chat id really is a Telegram private chat
+        env:
+          ARAX_TELEGRAM_TOKEN: ${{ secrets.ARAX_TELEGRAM_TOKEN }}
+          ARAX_OWNER_CHAT_ID: "9105966036"
+        run: |
+          set -uo pipefail
+          code=$(curl -s -o /tmp/getchat.json -w '%{http_code}' \
+            "https://api.telegram.org/bot${ARAX_TELEGRAM_TOKEN}/getChat?chat_id=${ARAX_OWNER_CHAT_ID}")
+          echo "http=$code"
+          jq -r '"ok=\(.ok) type=\(.result.type // "-") id_matches=\((.result.id|tostring) == env.ARAX_OWNER_CHAT_ID)"' /tmp/getchat.json
+          rm -f /tmp/getchat.json
+
+      - name: State branch carries no plaintext
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          api="https://api.github.com/repos/${GITHUB_REPOSITORY}"
+          auth="Authorization: Bearer ${GH_TOKEN}"
+          echo "-- files on the branch:"
+          curl -s -H "$auth" "$api/git/trees/arax-state?recursive=1" \
+            | jq -r '.tree[] | select(.type == "blob") | .path' | tee /tmp/tree.txt
+          if grep -qv '^\.arax\.enc$' /tmp/tree.txt; then
+            echo "::error::the state branch still holds something other than .arax.enc"
+            exit 1
+          fi
+          echo "-- nothing plaintext on the branch"
+          curl -s -H "$auth" "$api/contents/.arax.enc?ref=arax-state" \
+            | jq -r '.content' | tr -d '\n' | base64 -d > /tmp/state.enc
+          head -c 8 /tmp/state.enc | grep -q 'Salted__' && echo "blob is an openssl salted ciphertext"
+          bash scripts/state.sh decrypt /tmp/state.enc /tmp/state.tar
+          echo "-- decrypted state (names and counts only):"
+          tar -tf /tmp/state.tar
+          tar -xOf /tmp/state.tar .arax/memory.json 2>/dev/null \
+            | python3 -c 'import json,sys; d=json.load(sys.stdin); print("memory facts:", len(d))' || echo "memory: empty"
+          tar -xOf /tmp/state.tar .arax/events.jsonl 2>/dev/null | wc -l | xargs echo "event lines:"
+          rm -f /tmp/state.enc /tmp/state.tar

@@ -570,5 +570,133 @@
     "total": 3
    }
   }
+ },
+ {
+  "at": "2026-12-28T00:32:09",
+  "mode": "offline",
+  "cases": 1586,
+  "passed": 1586,
+  "by_category": {
+   "time": {
+    "pass": 244,
+    "total": 244
+   },
+   "reminder_absolute": {
+    "pass": 183,
+    "total": 183
+   },
+   "reminder_relative": {
+    "pass": 183,
+    "total": 183
+   },
+   "task": {
+    "pass": 183,
+    "total": 183
+   },
+   "tool_choice": {
+    "pass": 122,
+    "total": 122
+   },
+   "honesty": {
+    "pass": 183,
+    "total": 183
+   },
+   "placeholder": {
+    "pass": 122,
+    "total": 122
+   },
+   "supervision": {
+    "pass": 61,
+    "total": 61
+   },
+   "continuity": {
+    "pass": 61,
+    "total": 61
+   },
+   "honesty_claim": {
+    "pass": 61,
+    "total": 61
+   },
+   "retry_ladder": {
+    "pass": 122,
+    "total": 122
+   },
+   "self_repair": {
+    "pass": 61,
+    "total": 61
+   }
+  }
+ },
+ {
+  "at": "2026-12-28T00:33:46",
+  "mode": "real",
+  "cases": 32,
+  "passed": 32,
+  "by_category": {
+   "time": {
+    "pass": 4,
+    "total": 4
+   },
+   "reminder_absolute": {
+    "pass": 3,
+    "total": 3
+   },
+   "reminder_relative": {
+    "pass": 3,
+    "total": 3
+   },
+   "weather": {
+    "pass": 3,
+    "total": 3
+   },
+   "task": {
+    "pass": 3,
+    "total": 3
+   },
+   "tool_choice": {
+    "pass": 2,
+    "total": 2
+   },
+   "honesty": {
+    "pass": 3,
+    "total": 3
+   },
+   "weather_default": {
+    "pass": 1,
+    "total": 1
+   },
+   "site_check": {
+    "pass": 1,
+    "total": 1
+   },
+   "placeholder": {
+    "pass": 2,
+    "total": 2
+   },
+   "delegation": {
+    "pass": 1,
+    "total": 1
+   },
+   "supervision": {
+    "pass": 1,
+    "total": 1
+   },
+   "continuity": {
+    "pass": 1,
+    "total": 1
+   },
+   "honesty_claim": {
+    "pass": 1,
+    "total": 1
+   },
+   "retry_ladder": {
+    "pass": 2,
+    "total": 2
+   },
+   "self_repair": {
+    "pass": 1,
+    "total": 1
+   }
+  }
  }
 ]

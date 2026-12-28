@@ -166,6 +166,11 @@ class AraxAgent:
         self.toolkit.worker_runner = self.run_worker
         self.owner_chat_id = owner_chat_id if owner_chat_id is not None else (
             env_int(self.environ, "ARAX_OWNER_CHAT_ID", 0) or None)
+        # Fail closed. An unset owner used to mean "answer everyone", which hands the
+        # owner's model keys and tool surface to any stranger who finds the bot. Local
+        # play sets ARAX_ALLOW_ANY_CHAT=1 on purpose; the hosted bot never does.
+        self.allow_any_chat = env_str(self.environ, "ARAX_ALLOW_ANY_CHAT", "").strip().lower() in (
+            "1", "true", "yes")
         self.owner_name = env_str(self.environ, "ARAX_OWNER_NAME", "the owner")
         self.max_tokens = env_int(self.environ, "ARAX_MAX_TOKENS", 900)
         self.history_limit = env_int(self.environ, "ARAX_HISTORY_MESSAGES", 8)
@@ -181,6 +186,11 @@ class AraxAgent:
             self.scheduler.every("heartbeat", 3600, "heartbeat")
             self.scheduler.every("memory_purge", 86400, "memory_purge")
         self.events.append("agent.start", home=self.home, version=__version__)
+        self.events.append(
+            "owner.guard",
+            mode=("open" if (self.owner_chat_id is None and self.allow_any_chat) else "closed"),
+            owner_configured=self.owner_chat_id is not None,
+        )
         self.audit.record("agent.start", {"home": self.home, "version": __version__})
 
     BOOTSTRAP = (
@@ -224,6 +234,12 @@ class AraxAgent:
         text = (text or "").strip()
         if not text:
             return ""
+        if self.owner_chat_id is None and not self.allow_any_chat:
+            self.events.append("message.refused", chat=str(chat_id),
+                               reason="no owner chat configured")
+            self.audit.record("message.refused", {"chat": str(chat_id),
+                                                  "reason": "no owner chat configured"})
+            return "Ye bot private hai."
         if self.owner_chat_id is not None and int(chat_id) != int(self.owner_chat_id):
             self.events.append("message.refused", chat=str(chat_id), reason="not the owner chat")
             self.audit.record("message.refused", {"chat": str(chat_id)})
